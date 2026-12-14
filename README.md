@@ -15,7 +15,7 @@ Status: version 0.1.0. See "Limitations" before relying on it.
 
 1. Run `vibekey.exe`. On the first start the settings window opens.
 2. Type in any program. Switch between Vietnamese and English with the hotkey (default Ctrl+Shift) or by clicking the tray icon.
-3. Double-click the tray icon, or right-click it, for the settings, the macro file and Exit.
+3. Double-click the tray icon, or right-click it, for the settings, the macro editor and Exit.
 
 Running it a second time only opens the settings window of the running copy.
 
@@ -59,7 +59,13 @@ All options are in the settings window and in `vibekey.ini`.
 | `language` | `auto`, `vi`, `en` | Interface language |
 | `excluded_apps` | `game.exe;code.exe` | Programs where VibeKey does nothing |
 
-Macros: one `abbreviation:text` per line in `macros.txt`. The file is reloaded when it changes.
+### Macros
+
+Open the macro editor from the tray menu ("Edit macros...") or from the Shortcuts tab of the settings window. Select a macro to change it, type a new abbreviation to add one, then press Save (Ctrl+S). Delete removes the selected macro. Macros are not expanded while you type in the editor itself.
+
+The editor keeps the comments and any lines it cannot read when it saves. Abbreviations cannot contain spaces or `:`, cannot start with `;` or `#`, and can be 32 characters long. An expansion can be 1024 characters long and there can be 4096 macros.
+
+The data is one `abbreviation:text` per line in `macros.txt`, so the file can still be edited by hand. It is reloaded when it changes.
 
 ## Build
 

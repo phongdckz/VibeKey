@@ -1,9 +1,9 @@
 //! The always-present, invisible window that owns the tray icon and menu.
 
 use crate::app::app;
-use crate::config::{MACROS_TEMPLATE, write_atomic};
 use crate::gfx::{Gfx, make_icon};
 use crate::hook;
+use crate::macro_editor;
 use crate::ui;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -139,19 +139,6 @@ fn tray_remove(hwnd: HWND, sh: &Shell) {
     }
 }
 
-/// Create `macros.txt` from a template if missing, then open it in the
-/// default text editor.
-pub fn open_macros_file(owner: HWND) {
-    let p = &app().paths.macros;
-    if !p.exists() {
-        let _ = write_atomic(p, MACROS_TEMPLATE);
-    }
-    let path = wide(&p.display().to_string());
-    unsafe {
-        ShellExecuteW(owner, wide("open").as_ptr(), path.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
-    }
-}
-
 fn toggle_mode(hwnd: HWND, sh: &Shell) {
     hook::set_vietnamese(!hook::is_vietnamese());
     tray_update(hwnd, sh);
@@ -181,7 +168,7 @@ fn show_menu(hwnd: HWND) {
                 }
             }
             ID_SETTINGS => ui::show(),
-            ID_MACROS => open_macros_file(hwnd),
+            ID_MACROS => macro_editor::show(),
             ID_EXIT => {
                 DestroyWindow(hwnd);
             }

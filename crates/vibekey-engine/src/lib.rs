@@ -32,5 +32,5 @@ mod types;
 mod word;
 
 pub use engine::{Action, Engine, MAX_WORD};
-pub use macros::MacroTable;
+pub use macros::{EntryError, MAX_ENTRIES, MAX_KEY_CHARS, MAX_TEXT_CHARS, MacroTable, check_entry};
 pub use types::{Config, InputMethod, ToneStyle};

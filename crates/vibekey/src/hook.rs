@@ -128,6 +128,10 @@ struct State {
     fg: isize,
     /// The focused program is a web browser.
     browser_now: bool,
+    /// The focused window belongs to VibeKey itself (the macro editor).
+    own_window: bool,
+    /// Macros are switched on in the settings.
+    macros_wanted: bool,
     inputs: Vec<INPUT>,
 }
 
@@ -212,6 +216,8 @@ fn new_state(shared: &Arc<Mutex<Shared>>) -> State {
         excluded_now: false,
         fg: 0,
         browser_now: false,
+        own_window: false,
+        macros_wanted: false,
         inputs: Vec::with_capacity(128),
     };
     apply_shared(&mut st, shared);
@@ -222,9 +228,11 @@ fn apply_shared(st: &mut State, shared: &Arc<Mutex<Shared>>) {
     if let Ok(g) = shared.lock() {
         st.engine.set_config(g.settings.engine.clone());
         st.engine.set_macros(g.macros.clone());
+        st.macros_wanted = g.settings.engine.macros_enabled;
         st.hotkey = g.settings.hotkey;
         st.excluded = g.settings.excluded_apps.clone();
     }
+    st.sync_macros();
     st.swallowed = [false; 256];
     st.combo = false;
     refresh_focus();
@@ -258,10 +266,30 @@ impl State {
         let (can, exe) = unsafe { inspect_window(hwnd) };
         self.fg = hwnd as isize;
         self.engine.reset();
+        self.own_window = unsafe { is_own_window(hwnd) };
+        self.sync_macros();
         self.can_inject = can;
         self.excluded_now = exe.as_ref().is_some_and(|e| self.excluded.contains(e));
         self.browser_now = exe.as_deref().is_some_and(is_browser);
     }
+
+    /// Macros are off in VibeKey's own windows: typing `vn` in the macro
+    /// editor must not expand it before the macro is saved. Vietnamese typing
+    /// still works there.
+    fn sync_macros(&mut self) {
+        let on = self.macros_wanted && !self.own_window;
+        if self.engine.config().macros_enabled != on {
+            let mut cfg = self.engine.config().clone();
+            cfg.macros_enabled = on;
+            self.engine.set_config(cfg);
+        }
+    }
+}
+
+unsafe fn is_own_window(hwnd: HWND) -> bool {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    pid != 0 && pid == unsafe { GetCurrentProcessId() }
 }
 
 /// (can we inject input into it, lower-case executable name)

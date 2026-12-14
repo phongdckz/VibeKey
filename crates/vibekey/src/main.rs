@@ -12,6 +12,9 @@ mod gfx;
 mod hook;
 mod i18n;
 #[cfg(windows)]
+mod macro_editor;
+mod macro_file;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod ui;
@@ -72,8 +75,12 @@ fn main() {
     unsafe {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-            // Give the settings window dialog-style keyboard handling by hand
-            // (it has no child controls), so plain dispatch is enough.
+            // The settings window draws its own controls and needs nothing
+            // here. The macro editor has native controls and takes Tab, Enter
+            // and Esc first.
+            if macro_editor::pre_translate(&msg) {
+                continue;
+            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }

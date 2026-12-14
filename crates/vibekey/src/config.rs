@@ -10,7 +10,8 @@ use vibekey_engine::{Config as EngineConfig, InputMethod, ToneStyle};
 
 pub const INI_NAME: &str = "vibekey.ini";
 pub const MACROS_NAME: &str = "macros.txt";
-const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// Largest settings or macro file the program reads (and the macro editor writes).
+pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_EXCLUDED: usize = 64;
 
 /// Key combination that switches Vietnamese on and off.
@@ -228,6 +229,21 @@ impl Paths {
             None => vibekey_engine::MacroTable::new(),
         }
     }
+
+    /// The macro file as text for the editor: the template when there is no
+    /// file yet. A file the program would not load (too large, not a regular
+    /// file, unreadable) is an error, so saving can never replace it with an
+    /// empty list.
+    pub fn read_macros_for_edit(&self) -> std::io::Result<String> {
+        match std::fs::metadata(&self.macros) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(MACROS_TEMPLATE.to_string()),
+            Err(e) => Err(e),
+            Ok(m) if !m.is_file() || m.len() > MAX_FILE_BYTES => {
+                Err(std::io::Error::other("the macros file is too large or is not a regular file"))
+            }
+            Ok(_) => Ok(String::from_utf8_lossy(&std::fs::read(&self.macros)?).into_owned()),
+        }
+    }
 }
 
 /// Read a small text file; refuse anything unreasonably large.
@@ -291,6 +307,12 @@ mod tests {
         assert_eq!(p.load_settings().engine.method, InputMethod::Vni);
         std::fs::write(&p.macros, vec![b'a'; 300_000]).unwrap();
         assert!(p.load_macros().is_empty());
+        // The editor must not treat a file the loader refuses as an empty list.
+        assert!(p.read_macros_for_edit().is_err());
+        std::fs::remove_file(&p.macros).unwrap();
+        assert_eq!(p.read_macros_for_edit().unwrap(), MACROS_TEMPLATE);
+        write_atomic(&p.macros, "vn:Việt Nam\n").unwrap();
+        assert_eq!(p.read_macros_for_edit().unwrap(), "vn:Việt Nam\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

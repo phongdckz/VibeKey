@@ -67,26 +67,26 @@ fn wide(s: &str) -> Vec<u16> {
 // Theme
 
 #[derive(Clone, Copy)]
-struct Theme {
-    dark: bool,
-    bg: Color,
-    card: Color,
+pub(crate) struct Theme {
+    pub(crate) dark: bool,
+    pub(crate) bg: Color,
+    pub(crate) card: Color,
     /// Hairlines: card edge and row dividers.
-    hair: Color,
+    pub(crate) hair: Color,
     /// Outline of dropdown fields and buttons.
-    field: Color,
-    text: Color,
-    sub: Color,
-    accent: Color,
-    on_accent: Color,
-    off_track: Color,
-    knob_off: Color,
-    seg_bg: Color,
-    hover: Color,
+    pub(crate) field: Color,
+    pub(crate) text: Color,
+    pub(crate) sub: Color,
+    pub(crate) accent: Color,
+    pub(crate) on_accent: Color,
+    pub(crate) off_track: Color,
+    pub(crate) knob_off: Color,
+    pub(crate) seg_bg: Color,
+    pub(crate) hover: Color,
 }
 
 impl Theme {
-    fn new(dark: bool) -> Theme {
+    pub(crate) fn new(dark: bool) -> Theme {
         if dark {
             Theme {
                 dark,
@@ -412,7 +412,7 @@ impl Ui {
                 self.toggle_flip(f);
                 self.commit();
             }
-            Id::B(Btn::EditMacros) => crate::shell::open_macros_file(self.hwnd),
+            Id::B(Btn::EditMacros) => crate::macro_editor::show(),
             Id::B(Btn::OpenFolder) => {
                 let dir = wide(&app().paths.dir.display().to_string());
                 unsafe {
@@ -858,7 +858,7 @@ unsafe fn fit_window(hwnd: HWND, center: bool) {
     }
 }
 
-unsafe fn apply_frame_theme(hwnd: HWND, th: &Theme) {
+pub(crate) unsafe fn apply_frame_theme(hwnd: HWND, th: &Theme) {
     unsafe {
         let dark = th.dark as u32;
         DwmSetWindowAttribute(hwnd, 20, &dark as *const u32 as *const _, 4); // immersive dark mode
