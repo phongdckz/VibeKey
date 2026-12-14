@@ -45,7 +45,19 @@ const CTRL_H: f32 = 34.0;
 const HEADER_H: f32 = 80.0;
 const TAB_H: f32 = 40.0;
 const TAB_W: f32 = 100.0;
-const TABS: usize = 3;
+const TABS: usize = 4;
+const TAB_GENERAL: usize = 2;
+const TAB_ABOUT: usize = 3;
+/// Height of the logo block at the top of the About card.
+const ABOUT_HERO_H: f32 = 120.0;
+const ABOUT_ROW_H: f32 = 48.0;
+const ABOUT_ROWS: usize = 3;
+/// Height of the About card, and of the copyright line under it.
+const ABOUT_CARD_H: f32 = ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32;
+const ABOUT_FOOT_H: f32 = 14.0 + 18.0;
+/// Shown in the About tab. Version, author and license come from `Cargo.toml`.
+const COPYRIGHT_YEAR: &str = "2026";
+const CONTRIBUTOR: &str = "Claude (Anthropic)";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -302,7 +314,7 @@ impl Ui {
     }
 
     fn tab_labels(&self) -> [&'static str; TABS] {
-        [self.strs.sec_typing, self.strs.tab_shortcuts, self.strs.sec_general]
+        [self.strs.sec_typing, self.strs.tab_shortcuts, self.strs.sec_general, self.strs.tab_about]
     }
 
     /// Rows of one tab: field, label, hint.
@@ -317,12 +329,46 @@ impl Ui {
                 (Field::AutoRestore, t.auto_restore, t.auto_restore_hint),
             ],
             1 => vec![(Field::Hotkey, t.hotkey, ""), (Field::Macros, t.macros, t.macros_hint)],
-            _ => vec![
+            TAB_GENERAL => vec![
                 (Field::StartVn, t.start_vietnamese, ""),
                 (Field::Autostart, t.start_with_windows, t.start_with_windows_hint),
                 (Field::Language, t.language, ""),
             ],
+            _ => vec![],
         }
+    }
+
+    /// The About card: logo, name, tagline, then version, author and license
+    /// read from the build (`Cargo.toml`), so they cannot drift from the binary.
+    fn draw_about(&self, cv: Option<&Canvas>, s: f32, y: f32, scroll: f32) {
+        let Some(cv) = cv else { return };
+        let th = self.theme;
+        let t = self.strs;
+        let sy = |v: f32| (v - scroll / s) * s;
+        cv.fill_round(CARD_X * s, sy(y), CARD_W * s, ABOUT_CARD_H * s, 12.0 * s, th.card);
+        cv.stroke_round(CARD_X * s, sy(y), CARD_W * s, ABOUT_CARD_H * s, 12.0 * s, 1.0, th.hair);
+
+        let logo = 52.0;
+        cv.logo((WIDTH - logo) / 2.0 * s, sy(y + 12.0), logo * s, true);
+        cv.text("VibeKey", CARD_X * s, sy(y + 68.0), CARD_W * s, 26.0 * s, 20.0 * s, Face::Semibold, th.text, Align::Center);
+        cv.text(t.about_tagline, CARD_X * s, sy(y + 94.0), CARD_W * s, 18.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Center);
+
+        let authors = env!("CARGO_PKG_AUTHORS").replace(':', ", ");
+        let rows: [(&str, &str); ABOUT_ROWS] = [
+            (t.about_version, env!("CARGO_PKG_VERSION")),
+            (t.about_author, authors.as_str()),
+            (t.about_contributor, CONTRIBUTOR),
+        ];
+        let (left, right) = (CARD_X + PAD, CARD_X + CARD_W - PAD);
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let ry = y + ABOUT_HERO_H + ABOUT_ROW_H * i as f32;
+            cv.line(left * s, sy(ry), right * s, sy(ry), 1.0, th.hair);
+            cv.text(label, left * s, sy(ry), 140.0 * s, ABOUT_ROW_H * s, 14.0 * s, Face::Regular, th.text, Align::Left);
+            cv.text(value, (left + 150.0) * s, sy(ry), (right - left - 150.0) * s, ABOUT_ROW_H * s, 14.0 * s, Face::Regular, th.sub, Align::Right);
+        }
+
+        let copyright = format!("\u{a9} {COPYRIGHT_YEAR} {authors}. {} License.", env!("CARGO_PKG_LICENSE"));
+        cv.text(&copyright, CARD_X * s, sy(y + ABOUT_CARD_H + 14.0), CARD_W * s, 18.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Center);
     }
 
     fn commit(&mut self) {
@@ -470,6 +516,10 @@ impl Ui {
 
         // -- card with the rows of this tab
         let mut y = tab_top + TAB_H + 16.0;
+        if tab == TAB_ABOUT {
+            self.draw_about(cv, s, y, scroll);
+            return (y + ABOUT_CARD_H + ABOUT_FOOT_H + 16.0, hits);
+        }
         let rows = self.rows_for(tab);
         let total: f32 = rows.iter().map(|r| if r.2.is_empty() { ROW_H } else { ROW_HINT_H }).sum();
         if let Some(cv) = cv {
@@ -489,7 +539,7 @@ impl Ui {
         y += 16.0;
 
         // -- footer (General tab): where the files live, and a button to open them
-        if tab == TABS - 1 {
+        if tab == TAB_GENERAL {
             if let Some(cv) = cv {
                 let note = if app().paths.portable { t.footer_portable } else { t.footer_appdata };
                 cv.text(note, (CARD_X + 4.0) * s, sy(y), 330.0 * s, 32.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Left);

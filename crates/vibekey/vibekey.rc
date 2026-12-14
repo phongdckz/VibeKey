@@ -20,7 +20,7 @@ BEGIN
             VALUE "FileDescription", "VibeKey Vietnamese keyboard"
             VALUE "FileVersion", "0.1.0"
             VALUE "InternalName", "vibekey"
-            VALUE "LegalCopyright", "MIT License"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Phong Cao Do. MIT License"
             VALUE "OriginalFilename", "vibekey.exe"
             VALUE "ProductName", "VibeKey"
             VALUE "ProductVersion", "0.1.0"

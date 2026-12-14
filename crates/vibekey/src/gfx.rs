@@ -32,6 +32,7 @@ fn wide(s: &str) -> Vec<u16> {
 pub enum Align {
     Left,
     Center,
+    Right,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,6 +243,7 @@ impl<'a> Canvas<'a> {
                 match align {
                     Align::Left => StringAlignmentNear,
                     Align::Center => StringAlignmentCenter,
+                    Align::Right => StringAlignmentFar,
                 },
             );
             GdipSetStringFormatLineAlign(self.gfx.fmt, StringAlignmentCenter);
