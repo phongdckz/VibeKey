@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to VibeKey. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
+project uses [Semantic Versioning](https://semver.org/). Dates are written as MMM D, YYYY.
+
+## [0.1.1] - Dec 14, 2026
+
+### Added
+
+- Remembers the typing mode (Vietnamese or English) per program. The mode of the program you leave is stored and the
+  stored mode of the program you enter is applied. The last mode is also restored at start-up (`vibekey.state`).
+- Engine benchmark: `cargo bench -p vibekey-engine` (standard library only). Two extra modes check that a speed change
+  leaves the output untouched: `BENCH_FINGERPRINT=1` (hash of every action over 48 configurations) and
+  `BENCH_EXHAUSTIVE=1` (every sequence of up to 8 events over bracket, tone and Backspace alphabets).
+
+### Changed
+
+- Faster typing engine. Telex typing went from about 200 to about 122 ns per key, and a word-break restore of a
+  non-Vietnamese word from about 337 to about 165 ns per key.
+- Faster Backspace repair. A repair after a typical word takes about 1 microsecond (was 4.1). The worst case found by
+  search (`ruowsowowrjxrx`, 469 trials) takes about 0.35 ms (was 1.7 ms).
+- Repair and restore now type trial key lists into a scratch word without rendering, and start each trial from the
+  saved state of the unchanged keys. The second engine and the per-trial allocations are gone.
+- Spelling tables (nuclei, initials, finals) are packed into integers and sorted at build time, so a lookup is a binary
+  search. Letter rendering is a direct `match`. The tables stay readable lists in the source, and unit tests compare
+  every lookup with a plain scan of the original table.
+- Settings window code split into `ui/` modules (`theme`, `model`, `paint`, `window`). No change in behaviour.
+- Output of the typing engine is unchanged. Release exe size: 354,304 to 355,328 bytes (+1 KB).
+
+### Fixed
+
+- Auto-restore of a non-Vietnamese word keeps working after a Backspace (`inte<<jection` gives `injection`).
+- Windows 11 Notepad no longer shows wrong letters for a batch of Unicode key events (`instead` typed as `ddddddd`).
+  For programs in `paced_apps` (default `notepad.exe`), plain letters, digits and space are sent as real key events and
+  every other character as its own step.
+- A replayed key that ends a word (Telex `[` after an earlier key was dropped) could trip a debug assertion in
+  `cargo test` builds. It now starts a new word, as typing does.
+
+### Documentation
+
+- `docs/ARCHITECTURE.md` describes the replay searches and their measured cost. Removed the outdated "120
+  microseconds" figure.
+- `CLAUDE.md` documents how to run the benchmark and the two output checks.
+
+## [0.1.0] - not released
+
+First working version, never tagged. It was developed on the `develop` branch.
+
+### Added
+
+- Vietnamese keyboard for Windows in one portable exe, with no installer and no network access. Telex, Simple Telex and
+  VNI input methods, Unicode output only.
+- Pure Rust typing engine (`vibekey-engine`, no dependencies, no unsafe code) with spell checking, tone placement
+  (classic and modern style), free marking, and auto-restore of words that are not Vietnamese.
+- Tray icon, hotkeys, and a custom-drawn settings window with Vietnamese and English text and a light and dark theme.
+- About tab.
+- Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
+
+[0.1.1]: https://github.com/phongdckz/VibeKey/compare/4fc9580...v0.1.1
+[0.1.0]: https://github.com/phongdckz/VibeKey/commit/b08353e

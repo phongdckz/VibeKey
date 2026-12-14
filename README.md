@@ -9,7 +9,7 @@ The icon is a white **V** with an amber tone mark on blue while Vietnamese is on
 - Settings window with a status header (logo, mode, Vi/En switch) and four tabs (Typing, Shortcuts, General, About), in light and dark mode.
 - Tray icon: click it to switch between Vietnamese (V) and English (E), double-click it to open the settings.
 
-Status: version 0.1.0. See "Limitations" before relying on it.
+Status: version 0.1.1. See "Limitations" before relying on it.
 
 ## Use
 
