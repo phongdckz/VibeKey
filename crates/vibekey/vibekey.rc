@@ -1,0 +1,33 @@
+// Resources embedded into vibekey.exe: file icon, manifest, version info.
+// Compiled by build.rs through embed-resource (uses the Windows SDK's rc.exe).
+
+1 ICON "assets/vibekey.ico"
+1 24 "vibekey.manifest"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEFLAGSMASK 0x3f
+FILEFLAGS 0
+FILEOS 0x40004
+FILETYPE 1
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "VibeKey Vietnamese keyboard"
+            VALUE "FileVersion", "0.1.0"
+            VALUE "InternalName", "vibekey"
+            VALUE "LegalCopyright", "MIT License"
+            VALUE "OriginalFilename", "vibekey.exe"
+            VALUE "ProductName", "VibeKey"
+            VALUE "ProductVersion", "0.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

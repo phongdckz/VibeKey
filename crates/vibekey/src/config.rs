@@ -1,0 +1,296 @@
+//! User settings: a small `key=value` file next to the program (portable) or
+//! in `%APPDATA%\VibeKey` when the program folder is read-only.
+//!
+//! Parsing is deliberately forgiving and validating: unknown keys are ignored
+//! and every value is checked against a fixed set, so a damaged file can never
+//! put the program in an undefined state.
+
+use std::path::{Path, PathBuf};
+use vibekey_engine::{Config as EngineConfig, InputMethod, ToneStyle};
+
+pub const INI_NAME: &str = "vibekey.ini";
+pub const MACROS_NAME: &str = "macros.txt";
+const MAX_FILE_BYTES: u64 = 256 * 1024;
+const MAX_EXCLUDED: usize = 64;
+
+/// Key combination that switches Vietnamese on and off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hotkey {
+    CtrlShift,
+    AltZ,
+    CtrlSpace,
+    None,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Language {
+    Auto,
+    Vietnamese,
+    English,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub engine: EngineConfig,
+    pub hotkey: Hotkey,
+    pub language: Language,
+    pub start_vietnamese: bool,
+    /// Lower-case executable names where VibeKey stays out of the way.
+    pub excluded_apps: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            engine: EngineConfig {
+                macros_enabled: true,
+                ..EngineConfig::default()
+            },
+            hotkey: Hotkey::CtrlShift,
+            language: Language::Auto,
+            start_vietnamese: true,
+            excluded_apps: Vec::new(),
+        }
+    }
+}
+
+/// `a.exe;b.exe` -> lower-case names; drops empty, over-long and path-like items.
+fn exe_list(v: &str) -> Vec<String> {
+    v.split(';')
+        .map(|x| x.trim().to_ascii_lowercase())
+        .filter(|x| !x.is_empty() && x.len() <= 64 && !x.contains(['\\', '/']))
+        .take(MAX_EXCLUDED)
+        .collect()
+}
+
+fn parse_bool(v: &str) -> Option<bool> {
+    match v.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Some(true),
+        "0" | "false" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+impl Settings {
+    pub fn parse(text: &str) -> Settings {
+        let mut s = Settings::default();
+        for line in text.lines() {
+            let line = line.trim_start_matches('\u{feff}').trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            match k.as_str() {
+                "method" => match v.to_ascii_lowercase().as_str() {
+                    "telex" => s.engine.method = InputMethod::Telex,
+                    "simple_telex" | "simpletelex" => s.engine.method = InputMethod::SimpleTelex,
+                    "vni" => s.engine.method = InputMethod::Vni,
+                    _ => {}
+                },
+                "tone_style" => match v.to_ascii_lowercase().as_str() {
+                    "classic" => s.engine.tone_style = ToneStyle::Classic,
+                    "modern" => s.engine.tone_style = ToneStyle::Modern,
+                    _ => {}
+                },
+                "free_marking" => set(&mut s.engine.free_marking, v),
+                "spell_check" => set(&mut s.engine.spell_check, v),
+                "auto_restore" => set(&mut s.engine.auto_restore, v),
+                "macros" => set(&mut s.engine.macros_enabled, v),
+                "macro_auto_case" => set(&mut s.engine.macro_auto_case, v),
+                "start_vietnamese" => set(&mut s.start_vietnamese, v),
+                "hotkey" => match v.to_ascii_lowercase().as_str() {
+                    "ctrl+shift" => s.hotkey = Hotkey::CtrlShift,
+                    "alt+z" => s.hotkey = Hotkey::AltZ,
+                    "ctrl+space" => s.hotkey = Hotkey::CtrlSpace,
+                    "none" => s.hotkey = Hotkey::None,
+                    _ => {}
+                },
+                "language" => match v.to_ascii_lowercase().as_str() {
+                    "auto" => s.language = Language::Auto,
+                    "vi" | "vietnamese" => s.language = Language::Vietnamese,
+                    "en" | "english" => s.language = Language::English,
+                    _ => {}
+                },
+                "excluded_apps" => s.excluded_apps = exe_list(v),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    pub fn to_text(&self) -> String {
+        let e = &self.engine;
+        let b = |v: bool| if v { "true" } else { "false" };
+        format!(
+            "; VibeKey settings. Edit here or in the Settings window.\n\
+             [VibeKey]\n\
+             method={}\n\
+             tone_style={}\n\
+             free_marking={}\n\
+             spell_check={}\n\
+             auto_restore={}\n\
+             macros={}\n\
+             macro_auto_case={}\n\
+             hotkey={}\n\
+             language={}\n\
+             start_vietnamese={}\n\
+             ; Programs (executable names, separated by ;) where VibeKey does nothing.\n\
+             excluded_apps={}\n",
+            match e.method {
+                InputMethod::Telex => "telex",
+                InputMethod::SimpleTelex => "simple_telex",
+                InputMethod::Vni => "vni",
+            },
+            match e.tone_style {
+                ToneStyle::Classic => "classic",
+                ToneStyle::Modern => "modern",
+            },
+            b(e.free_marking),
+            b(e.spell_check),
+            b(e.auto_restore),
+            b(e.macros_enabled),
+            b(e.macro_auto_case),
+            match self.hotkey {
+                Hotkey::CtrlShift => "ctrl+shift",
+                Hotkey::AltZ => "alt+z",
+                Hotkey::CtrlSpace => "ctrl+space",
+                Hotkey::None => "none",
+            },
+            match self.language {
+                Language::Auto => "auto",
+                Language::Vietnamese => "vi",
+                Language::English => "en",
+            },
+            b(self.start_vietnamese),
+            self.excluded_apps.join(";"),
+        )
+    }
+}
+
+fn set(slot: &mut bool, v: &str) {
+    if let Some(b) = parse_bool(v) {
+        *slot = b;
+    }
+}
+
+/// Where the settings and macro files live.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub dir: PathBuf,
+    pub ini: PathBuf,
+    pub macros: PathBuf,
+    /// Running from a folder the program can write to (USB stick, unzip folder).
+    pub portable: bool,
+}
+
+fn dir_is_writable(dir: &Path) -> bool {
+    let probe = dir.join(format!(".vibekey-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+impl Paths {
+    pub fn locate(exe_dir: &Path, appdata: Option<PathBuf>) -> Paths {
+        let portable = exe_dir.join(INI_NAME).exists() || dir_is_writable(exe_dir);
+        let dir = if portable {
+            exe_dir.to_path_buf()
+        } else {
+            appdata.map(|a| a.join("VibeKey")).unwrap_or_else(|| exe_dir.to_path_buf())
+        };
+        Paths {
+            ini: dir.join(INI_NAME),
+            macros: dir.join(MACROS_NAME),
+            dir,
+            portable,
+        }
+    }
+
+    pub fn load_settings(&self) -> Settings {
+        match read_limited(&self.ini) {
+            Some(t) => Settings::parse(&t),
+            None => Settings::default(),
+        }
+    }
+
+    pub fn save_settings(&self, s: &Settings) -> std::io::Result<()> {
+        write_atomic(&self.ini, &s.to_text())
+    }
+
+    pub fn load_macros(&self) -> vibekey_engine::MacroTable {
+        match read_limited(&self.macros) {
+            Some(t) => vibekey_engine::MacroTable::parse(&t),
+            None => vibekey_engine::MacroTable::new(),
+        }
+    }
+}
+
+/// Read a small text file; refuse anything unreasonably large.
+fn read_limited(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Write to a temporary file in the same folder, then rename over the target,
+/// so a crash never leaves a half-written file.
+pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+pub const MACROS_TEMPLATE: &str = "; VibeKey macros: one per line, abbreviation:expansion\n\
+; Type the abbreviation and press space (or Enter, or punctuation) to expand it.\n\
+; Lines starting with ; or # are comments.\n\
+vn:Việt Nam\n\
+tphcm:Thành phố Hồ Chí Minh\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let mut s = Settings::default();
+        s.engine.method = InputMethod::Vni;
+        s.engine.tone_style = ToneStyle::Modern;
+        s.engine.free_marking = false;
+        s.hotkey = Hotkey::AltZ;
+        s.language = Language::English;
+        s.excluded_apps = vec!["game.exe".into(), "code.exe".into()];
+        assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn garbage_is_harmless() {
+        let s = Settings::parse("method=klingon\nhotkey=\x01\nfree_marking=maybe\n=\n[x]\nexcluded_apps=;;a\\b;ok.exe\n");
+        let d = Settings { excluded_apps: vec!["ok.exe".into()], ..Settings::default() };
+        assert_eq!(s, d);
+    }
+
+    #[test]
+    fn atomic_write_and_limits() {
+        let dir = std::env::temp_dir().join(format!("vibekey-test-{}", std::process::id()));
+        let p = Paths::locate(&dir, None);
+        assert!(p.dir == dir);
+        write_atomic(&p.ini, "method=vni\n").unwrap();
+        assert_eq!(p.load_settings().engine.method, InputMethod::Vni);
+        std::fs::write(&p.macros, vec![b'a'; 300_000]).unwrap();
+        assert!(p.load_macros().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

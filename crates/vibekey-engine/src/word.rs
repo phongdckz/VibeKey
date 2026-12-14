@@ -1,0 +1,304 @@
+//! The word currently being typed and the transformations that can be applied
+//! to it. All tone placement is derived when rendering, so no transformation
+//! has to move a tone mark by hand.
+
+use crate::glyph::glyph;
+use crate::method::HookKind;
+use crate::ortho::{Check, check, segment, tone_index};
+use crate::types::{Config, Letter, Mark, Tone};
+
+/// Result of trying to apply a transformation key.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Outcome {
+    /// The word changed; the key itself is not a letter.
+    Applied,
+    /// The key undid an earlier transformation and must now be typed as a
+    /// plain character (`ass` -> `as`).
+    Undone,
+    /// The key undid a letter it had created itself (`w` -> `ư` -> `w`). The
+    /// restored letter already stands for the key, so nothing more is typed
+    /// (`ww` -> `w`).
+    Reverted,
+    /// The key does not apply here; treat it as an ordinary character.
+    NotApplicable,
+}
+
+#[derive(Default)]
+pub(crate) struct Word {
+    pub letters: Vec<Letter>,
+    pub tone: Tone,
+    /// Not Vietnamese (or undone): transformation keys are plain characters
+    /// until the word ends or the offending letter is deleted.
+    pub foreign: bool,
+    /// Every key typed in this word, for restoring.
+    pub raw: Vec<char>,
+    /// Backspace was used; the raw keys no longer match the text.
+    pub edited: bool,
+}
+
+impl Word {
+    pub fn clear(&mut self) {
+        self.letters.clear();
+        self.raw.clear();
+        self.tone = Tone::None;
+        self.foreign = false;
+        self.edited = false;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.letters.is_empty()
+    }
+
+    pub fn render_into(&self, out: &mut String, cfg: &Config) {
+        out.clear();
+        let ti = if self.tone != Tone::None {
+            tone_index(&self.letters, cfg.tone_style)
+        } else {
+            None
+        };
+        for (i, l) in self.letters.iter().enumerate() {
+            let t = if Some(i) == ti { self.tone } else { Tone::None };
+            out.push(glyph(l, t));
+        }
+    }
+
+    pub fn validity(&self) -> Check {
+        check(&self.letters, self.tone)
+    }
+
+    fn acceptable(&self, cfg: &Config) -> bool {
+        !cfg.spell_check || self.validity() != Check::Invalid
+    }
+
+    /// True when the text on screen differs from the keys typed because of
+    /// Vietnamese marks.
+    pub fn has_marks(&self) -> bool {
+        self.tone != Tone::None || self.letters.iter().any(|l| l.mark != Mark::None)
+    }
+
+    pub fn push_literal(&mut self, c: char, cfg: &Config) {
+        // "uơ" is only a word on its own (thuở). With a final consonant it must
+        // be "ươ" (thương), so widen the horn.
+        if c.is_ascii_alphabetic() && !Letter::plain(c).is_vowel() {
+            let seg = segment(&self.letters);
+            if seg.nuc.len() == 2 && seg.fin.is_empty() {
+                let i = seg.nuc.start;
+                let (u, o) = (self.letters[i], self.letters[i + 1]);
+                if u.base == 'u' && u.mark == Mark::None && o.base == 'o' && o.mark == Mark::Horn {
+                    self.letters[i].mark = Mark::Horn;
+                }
+            }
+        }
+        self.letters.push(Letter::plain(c));
+        if !c.is_ascii_alphabetic() || (cfg.spell_check && self.validity() == Check::Invalid) {
+            self.foreign = true;
+        }
+    }
+
+    pub fn backspace(&mut self, cfg: &Config) {
+        self.letters.pop();
+        self.edited = true;
+        if self.letters.is_empty() || segment(&self.letters).nuc.is_empty() {
+            self.tone = Tone::None;
+        }
+        self.foreign = self.letters.iter().any(|l| !l.base.is_ascii_alphabetic())
+            || (cfg.spell_check && self.validity() == Check::Invalid);
+    }
+
+    /// Replace up to two letters and optionally the tone; keep the change only
+    /// if the word is still acceptable.
+    fn try_edit(&mut self, cfg: &Config, edits: &[(usize, Letter)], tone: Option<Tone>) -> bool {
+        let mut saved = [(0usize, Letter::plain('a')); 2];
+        for (k, (i, l)) in edits.iter().enumerate() {
+            saved[k] = (*i, self.letters[*i]);
+            self.letters[*i] = *l;
+        }
+        let old_tone = self.tone;
+        if let Some(t) = tone {
+            self.tone = t;
+        }
+        if self.acceptable(cfg) {
+            return true;
+        }
+        for (i, l) in saved.iter().take(edits.len()) {
+            self.letters[*i] = *l;
+        }
+        self.tone = old_tone;
+        false
+    }
+
+    pub fn apply_tone(&mut self, t: Tone, cfg: &Config) -> Outcome {
+        if segment(&self.letters).nuc.is_empty() {
+            return Outcome::NotApplicable;
+        }
+        if t == Tone::None {
+            if self.tone == Tone::None {
+                return Outcome::NotApplicable;
+            }
+            self.tone = Tone::None;
+            return Outcome::Applied;
+        }
+        if self.tone == t {
+            self.tone = Tone::None;
+            return Outcome::Undone;
+        }
+        if self.try_edit(cfg, &[], Some(t)) {
+            Outcome::Applied
+        } else {
+            Outcome::NotApplicable
+        }
+    }
+
+    /// `dd` -> đ. Only the first letter can take the bar, and only when the
+    /// second `d` is typed right after it (so `did` stays `did`).
+    pub fn apply_stroke(&mut self) -> Outcome {
+        if self.letters.len() != 1 || self.letters[0].base != 'd' {
+            return Outcome::NotApplicable;
+        }
+        let l = &mut self.letters[0];
+        match l.mark {
+            Mark::None => {
+                l.mark = Mark::Stroke;
+                Outcome::Applied
+            }
+            Mark::Stroke => {
+                l.mark = Mark::None;
+                Outcome::Undone
+            }
+            _ => Outcome::NotApplicable,
+        }
+    }
+
+    /// Circumflex on a, e, o.
+    pub fn apply_roof(&mut self, target: Option<char>, cfg: &Config) -> Outcome {
+        let nuc = segment(&self.letters).nuc;
+        let last = self.letters.len().wrapping_sub(1);
+        for i in nuc.rev() {
+            let l = self.letters[i];
+            if !matches!(l.base, 'a' | 'e' | 'o') || target.is_some_and(|t| t != l.base) {
+                continue;
+            }
+            if !cfg.free_marking && i != last {
+                continue;
+            }
+            if l.mark == Mark::Circumflex {
+                self.letters[i].mark = Mark::None;
+                return Outcome::Undone;
+            }
+            let mut with_roof = l;
+            with_roof.mark = Mark::Circumflex;
+            // "ươ" + o -> "uô"
+            let after_uo = l.base == 'o'
+                && l.mark == Mark::Horn
+                && i > 0
+                && self.letters[i - 1].base == 'u'
+                && self.letters[i - 1].mark == Mark::Horn;
+            let ok = if after_uo {
+                let mut u = self.letters[i - 1];
+                u.mark = Mark::None;
+                self.try_edit(cfg, &[(i - 1, u), (i, with_roof)], None)
+            } else {
+                self.try_edit(cfg, &[(i, with_roof)], None)
+            };
+            if ok {
+                return Outcome::Applied;
+            }
+        }
+        Outcome::NotApplicable
+    }
+
+    /// Horn (ơ ư) and breve (ă).
+    pub fn apply_hook(&mut self, kind: HookKind, key: char, cfg: &Config) -> Outcome {
+        let seg = segment(&self.letters);
+        let nuc = seg.nuc.clone();
+        let last = self.letters.len().wrapping_sub(1);
+
+        if nuc.is_empty() {
+            if kind == HookKind::StandaloneW {
+                self.letters.push(Letter {
+                    base: 'u',
+                    mark: Mark::Horn,
+                    upper: key.is_uppercase(),
+                    synth: true,
+                });
+                if self.acceptable(cfg) {
+                    return Outcome::Applied;
+                }
+                self.letters.pop();
+            }
+            return Outcome::NotApplicable;
+        }
+
+        // "uo" -> "ươ" (or "uơ" after "th" with nothing following: thuở).
+        if kind != HookKind::Breve && nuc.len() >= 2 {
+            let pair = (nuc.start..nuc.end - 1).find(|&i| {
+                let (u, o) = (self.letters[i], self.letters[i + 1]);
+                u.base == 'u'
+                    && matches!(u.mark, Mark::None | Mark::Horn)
+                    && o.base == 'o'
+                    && matches!(o.mark, Mark::None | Mark::Horn | Mark::Circumflex)
+            });
+            if let Some(i) = pair {
+                if !cfg.free_marking && i + 1 != last {
+                    return Outcome::NotApplicable;
+                }
+                let (mut u, mut o) = (self.letters[i], self.letters[i + 1]);
+                let th = seg.fin.is_empty()
+                    && nuc.len() == 2
+                    && self.letters.len() == 4
+                    && self.letters[0].base == 't'
+                    && self.letters[1].base == 'h';
+                if th {
+                    if o.mark == Mark::Horn && u.mark == Mark::None {
+                        self.letters[i + 1].mark = Mark::None;
+                        return Outcome::Undone;
+                    }
+                    u.mark = Mark::None;
+                    o.mark = Mark::Horn;
+                } else {
+                    if u.mark == Mark::Horn && o.mark == Mark::Horn {
+                        self.letters[i].mark = Mark::None;
+                        self.letters[i + 1].mark = Mark::None;
+                        return Outcome::Undone;
+                    }
+                    u.mark = Mark::Horn;
+                    o.mark = Mark::Horn;
+                }
+                return if self.try_edit(cfg, &[(i, u), (i + 1, o)], None) {
+                    Outcome::Applied
+                } else {
+                    Outcome::NotApplicable
+                };
+            }
+        }
+
+        for i in nuc.rev() {
+            let l = self.letters[i];
+            let target = match (kind, l.base) {
+                (HookKind::Breve | HookKind::StandaloneW | HookKind::AnyW, 'a') => Mark::Breve,
+                (HookKind::Horn | HookKind::StandaloneW | HookKind::AnyW, 'o' | 'u') => Mark::Horn,
+                _ => continue,
+            };
+            if !cfg.free_marking && i != last {
+                continue;
+            }
+            if l.mark == target {
+                if l.synth {
+                    self.letters[i] = Letter {
+                        base: 'w',
+                        mark: Mark::None,
+                        upper: l.upper,
+                        synth: false,
+                    };
+                    return Outcome::Reverted;
+                }
+                self.letters[i] = Letter { mark: Mark::None, ..l };
+                return Outcome::Undone;
+            }
+            if self.try_edit(cfg, &[(i, Letter { mark: target, ..l })], None) {
+                return Outcome::Applied;
+            }
+        }
+        Outcome::NotApplicable
+    }
+}

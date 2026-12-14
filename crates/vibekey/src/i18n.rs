@@ -1,0 +1,132 @@
+//! User-visible text in Vietnamese and English.
+
+use crate::config::Language;
+
+pub struct Strings {
+    pub tray_vi: &'static str,
+    pub tray_en: &'static str,
+    pub menu_toggle_vi: &'static str,
+    pub menu_toggle_en: &'static str,
+    pub menu_settings: &'static str,
+    pub menu_macros: &'static str,
+    pub menu_exit: &'static str,
+    pub sec_typing: &'static str,
+    pub sec_general: &'static str,
+    pub input_method: &'static str,
+    pub method_telex: &'static str,
+    pub method_simple: &'static str,
+    pub method_vni: &'static str,
+    pub tone_style: &'static str,
+    pub tone_classic: &'static str,
+    pub tone_modern: &'static str,
+    pub free_marking: &'static str,
+    pub free_marking_hint: &'static str,
+    pub spell_check: &'static str,
+    pub spell_check_hint: &'static str,
+    pub auto_restore: &'static str,
+    pub auto_restore_hint: &'static str,
+    pub macros: &'static str,
+    pub macros_hint: &'static str,
+    pub edit_macros: &'static str,
+    pub hotkey: &'static str,
+    pub hotkey_none: &'static str,
+    pub start_vietnamese: &'static str,
+    pub start_with_windows: &'static str,
+    pub start_with_windows_hint: &'static str,
+    pub language: &'static str,
+    pub lang_auto: &'static str,
+    pub footer_portable: &'static str,
+    pub footer_appdata: &'static str,
+    pub open_folder: &'static str,
+}
+
+pub static VI: Strings = Strings {
+    tray_vi: "VibeKey: Tiếng Việt",
+    tray_en: "VibeKey: Tiếng Anh",
+    menu_toggle_vi: "Chuyển sang tiếng Anh",
+    menu_toggle_en: "Chuyển sang tiếng Việt",
+    menu_settings: "Cài đặt...",
+    menu_macros: "Sửa gõ tắt...",
+    menu_exit: "Thoát",
+    sec_typing: "Kiểu gõ",
+    sec_general: "Chung",
+    input_method: "Bộ gõ",
+    method_telex: "Telex",
+    method_simple: "Telex đơn giản",
+    method_vni: "VNI",
+    tone_style: "Vị trí dấu",
+    tone_classic: "Cổ điển (hòa)",
+    tone_modern: "Hiện đại (hoà)",
+    free_marking: "Bỏ dấu tự do",
+    free_marking_hint: "Gõ dấu mũ, móc sau khi gõ xong vần",
+    spell_check: "Kiểm tra chính tả",
+    spell_check_hint: "Chỉ bỏ dấu khi âm tiết hợp lệ",
+    auto_restore: "Tự khôi phục từ tiếng Anh",
+    auto_restore_hint: "Trả lại phím đã gõ khi từ không phải tiếng Việt",
+    macros: "Gõ tắt",
+    macros_hint: "Mở rộng từ viết tắt khi nhấn cách",
+    edit_macros: "Sửa...",
+    hotkey: "Phím chuyển Việt/Anh",
+    hotkey_none: "Không",
+    start_vietnamese: "Mở lên là tiếng Việt",
+    start_with_windows: "Khởi động cùng Windows",
+    start_with_windows_hint: "Ghi vào HKCU\\...\\Run, có thể tắt bất cứ lúc nào",
+    language: "Ngôn ngữ giao diện",
+    lang_auto: "Tự động",
+    footer_portable: "Chế độ di động: cài đặt lưu cạnh chương trình",
+    footer_appdata: "Cài đặt lưu trong thư mục AppData",
+    open_folder: "Mở thư mục",
+};
+
+pub static EN: Strings = Strings {
+    tray_vi: "VibeKey: Vietnamese",
+    tray_en: "VibeKey: English",
+    menu_toggle_vi: "Switch to English",
+    menu_toggle_en: "Switch to Vietnamese",
+    menu_settings: "Settings...",
+    menu_macros: "Edit macros...",
+    menu_exit: "Exit",
+    sec_typing: "Typing",
+    sec_general: "General",
+    input_method: "Input method",
+    method_telex: "Telex",
+    method_simple: "Simple Telex",
+    method_vni: "VNI",
+    tone_style: "Tone placement",
+    tone_classic: "Classic (hòa)",
+    tone_modern: "Modern (hoà)",
+    free_marking: "Free marking",
+    free_marking_hint: "Type circumflex and horn after the rest of the word",
+    spell_check: "Spell check",
+    spell_check_hint: "Only add marks when the syllable is valid",
+    auto_restore: "Auto-restore English words",
+    auto_restore_hint: "Put the typed keys back when a word is not Vietnamese",
+    macros: "Macros",
+    macros_hint: "Expand abbreviations when you press space",
+    edit_macros: "Edit...",
+    hotkey: "Switch hotkey",
+    hotkey_none: "None",
+    start_vietnamese: "Start in Vietnamese",
+    start_with_windows: "Start with Windows",
+    start_with_windows_hint: "Writes HKCU\\...\\Run; can be turned off any time",
+    language: "Interface language",
+    lang_auto: "Auto",
+    footer_portable: "Portable mode: settings are stored next to the program",
+    footer_appdata: "Settings are stored in the AppData folder",
+    open_folder: "Open folder",
+};
+
+/// Resolve `Auto` from the Windows UI language (0x2A = Vietnamese).
+pub fn pick(lang: Language, system_lang_id: u16) -> &'static Strings {
+    match lang {
+        Language::Vietnamese => &VI,
+        Language::English => &EN,
+        Language::Auto => {
+            if system_lang_id & 0x3FF == 0x2A {
+                &VI
+            } else {
+                &EN
+            }
+        }
+    }
+}
