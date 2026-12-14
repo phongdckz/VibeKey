@@ -233,7 +233,8 @@ impl<'a> Canvas<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn text(&self, s: &str, x: f32, y: f32, w: f32, h: f32, size_px: f32, face: Face, c: Color, align: Align) {
         unsafe {
-            let font = self.gfx.font(size_px, face);
+            // Whole-pixel sizes keep glyph edges crisp at fractional DPI scales.
+            let font = self.gfx.font(size_px.round(), face);
             let w16 = wide(s);
             let rect = RectF { X: x, Y: y, Width: w, Height: h };
             GdipSetStringFormatAlign(
@@ -251,6 +252,12 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Draw the VibeKey logo at (x, y) in a `size` square.
+    pub fn logo(&self, x: f32, y: f32, size: f32, vietnamese: bool) {
+        unsafe { GdipTranslateWorldTransform(self.g, x, y, MatrixOrderPrepend) };
+        draw_logo(self, size, vietnamese);
+        unsafe { GdipResetWorldTransform(self.g) };
+    }
 }
 
 impl Drop for Canvas<'_> {

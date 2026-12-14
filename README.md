@@ -6,7 +6,7 @@ The icon is a white **V** with an amber tone mark on blue while Vietnamese is on
 
 - One file, about 280 KB, no installer, no DLL, no network access.
 - Telex, Simple Telex and VNI. Output is Unicode.
-- Flat Windows 11 style settings window with light and dark mode.
+- Settings window with a status header (logo, mode, Vi/En switch) and three tabs, in light and dark mode.
 - Tray icon: click it to switch between Vietnamese (V) and English (E), double-click it to open the settings.
 
 Status: version 0.1.0. See "Limitations" before relying on it.
@@ -81,7 +81,7 @@ The result is `target\release\vibekey.exe`.
 - **Late `dd`.** The stroke applies only to a one-letter word, so `did` stays `did` and `ddi` gives `đi`.
 - **Telex `w`.** `how` gives `hơ`, because `hơ` is a valid word.
 - **No installer and no signed binary.** The release build is not code-signed, so SmartScreen may warn on first run.
-- **Test coverage.** The engine has 27 unit and golden tests plus a random-input consistency test (18,000 key sequences). The application was driven with automated key input (`SendKeys` into a WinForms text box) on Windows 11: Telex words, Backspace, the Ctrl+Shift switch, and that Ctrl+C and Ctrl+Shift+T do not switch. The settings window was checked with mouse and key messages, scrolling, and a screenshot in light mode at 96 dpi.
+- **Test coverage.** The engine has 27 unit and golden tests plus a random-input consistency test (18,000 key sequences). The application was driven with automated key input (`SendKeys` into a WinForms text box) on Windows 11: Telex words, Backspace, the Ctrl+Shift switch, and that Ctrl+C and Ctrl+Shift+T do not switch. The settings window was redesigned afterwards (header, tabs, dropdown fields). Its three tabs were captured in light mode at 96 dpi in English and Vietnamese, a tab click and the opening of a dropdown menu were checked, and the layout code builds without warnings. Picking a menu item, the Vi/En header switch, keyboard navigation and scrolling were not re-checked after the redesign.
 - **Not tested:** browsers, Office, terminals, games, remote desktop, elevated windows, dark mode, high-DPI scaling, multiple keyboard layouts, the tray menu, the "Start with Windows" switch, VNI and Simple Telex in a live application, and long-running stability.
 - **Performance.** The engine takes about 180 ns per key in a release build and the idle process used about 16 MB of working set. It was not benchmarked against other Vietnamese keyboards.
 
