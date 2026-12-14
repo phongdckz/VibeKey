@@ -11,9 +11,12 @@
 //! (settings, macro files) happens on other threads.
 
 use crate::config::{Hotkey, Settings};
+use crate::state::ModeMemory;
+use crate::trace::trace;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use vibekey_engine::{Action, Engine, MacroTable};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::TOKEN_QUERY;
@@ -26,11 +29,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 /// Marks input we generated ("VIBE"). The hook skips events carrying it.
 pub const MAGIC: usize = 0x5649_4245;
 
-/// Posted to the UI window when the Vietnamese/English state changes.
+/// Posted to the UI window when the Vietnamese/English state changes, or when
+/// the per-program modes do (the shell then saves them).
 pub const WM_APP_STATE: u32 = WM_APP + 1;
 const WM_HOOK_RELOAD: u32 = WM_APP + 10;
 const WM_HOOK_QUIT: u32 = WM_APP + 11;
-const WM_HOOK_RESET: u32 = WM_APP + 12;
+/// The UI thread changed the mode: drop the word being typed, remember it.
+const WM_HOOK_MODE: u32 = WM_APP + 12;
 
 /// Vietnamese typing is active.
 static VIETNAMESE: AtomicBool = AtomicBool::new(true);
@@ -44,7 +49,11 @@ pub fn is_vietnamese() -> bool {
 pub fn set_vietnamese(on: bool) {
     VIETNAMESE.store(on, Ordering::Relaxed);
     notify_ui();
-    post_thread(WM_HOOK_RESET);
+    post_thread(WM_HOOK_MODE);
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn notify_ui() {
@@ -74,7 +83,8 @@ pub struct HookHandle {
 
 impl HookHandle {
     pub fn update(&self, settings: Settings, macros: MacroTable) {
-        if let Ok(mut g) = self.shared.lock() {
+        {
+            let mut g = lock(&self.shared);
             g.settings = settings;
             g.macros = macros;
         }
@@ -89,17 +99,23 @@ impl HookHandle {
     }
 }
 
-/// Start the hook thread. `ui` receives [`WM_APP_STATE`] when the hotkey
-/// flips the mode.
-pub fn start(settings: Settings, macros: MacroTable, ui: HWND) -> std::io::Result<HookHandle> {
+/// Start the hook thread in the given mode. `ui` receives [`WM_APP_STATE`]
+/// when the mode flips or `memory` (the per-program modes) changes.
+pub fn start(
+    settings: Settings,
+    macros: MacroTable,
+    ui: HWND,
+    vietnamese: bool,
+    memory: Arc<Mutex<ModeMemory>>,
+) -> std::io::Result<HookHandle> {
     UI_WINDOW.store(ui as isize, Ordering::Relaxed);
-    VIETNAMESE.store(settings.start_vietnamese, Ordering::Relaxed);
+    VIETNAMESE.store(vietnamese, Ordering::Relaxed);
     let shared = Arc::new(Mutex::new(Shared { settings, macros }));
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let sh = shared.clone();
     let thread = std::thread::Builder::new()
         .name("vibekey-hook".into())
-        .spawn(move || hook_thread(sh, tx))?;
+        .spawn(move || hook_thread(sh, memory, tx))?;
     match rx.recv() {
         Ok(Ok(())) => Ok(HookHandle {
             shared,
@@ -132,7 +148,22 @@ struct State {
     own_window: bool,
     /// Macros are switched on in the settings.
     macros_wanted: bool,
-    inputs: Vec<INPUT>,
+    /// Each program keeps its own Vietnamese / English mode (a setting).
+    per_app: bool,
+    /// Programs that need paced corrections, and the two pauses (see `Settings`).
+    paced_apps: Vec<String>,
+    pace: Duration,
+    settle: Duration,
+    /// The focused program is one of `paced_apps`.
+    paced_now: bool,
+    /// When the last correction was handed to Windows (paced programs only).
+    last_send: Option<Instant>,
+    /// Modes by program, shared with the UI thread, which saves them.
+    memory: Arc<Mutex<ModeMemory>>,
+    /// The program the mode belongs to: the last one in focus that is a real
+    /// program (not VibeKey itself, the taskbar, or a window we cannot inspect).
+    target: Option<String>,
+    out: Outbox,
 }
 
 thread_local! {
@@ -143,7 +174,7 @@ fn is_down(vk: u16) -> bool {
     (unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000) != 0
 }
 
-fn hook_thread(shared: Arc<Mutex<Shared>>, ready: std::sync::mpsc::Sender<Result<(), String>>) {
+fn hook_thread(shared: Arc<Mutex<Shared>>, memory: Arc<Mutex<ModeMemory>>, ready: std::sync::mpsc::Sender<Result<(), String>>) {
     unsafe {
         // Force creation of this thread's message queue before announcing the id.
         let mut msg: MSG = std::mem::zeroed();
@@ -167,10 +198,10 @@ fn hook_thread(shared: Arc<Mutex<Shared>>, ready: std::sync::mpsc::Sender<Result
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
 
+        // `new_state` also inspects the focused window.
         STATE.with(|s| {
-            *s.borrow_mut() = Some(new_state(&shared));
+            *s.borrow_mut() = Some(new_state(&shared, memory));
         });
-        refresh_focus();
         let _ = ready.send(Ok(()));
 
         loop {
@@ -184,7 +215,11 @@ fn hook_thread(shared: Arc<Mutex<Shared>>, ready: std::sync::mpsc::Sender<Result
                         apply_shared(st, &shared);
                     }
                 }),
-                WM_HOOK_RESET => reset_engine(),
+                WM_HOOK_MODE => STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        st.mode_changed();
+                    }
+                }),
                 WM_HOOK_QUIT => break,
                 _ => {
                     TranslateMessage(&msg);
@@ -205,7 +240,7 @@ fn hook_thread(shared: Arc<Mutex<Shared>>, ready: std::sync::mpsc::Sender<Result
     }
 }
 
-fn new_state(shared: &Arc<Mutex<Shared>>) -> State {
+fn new_state(shared: &Arc<Mutex<Shared>>, memory: Arc<Mutex<ModeMemory>>) -> State {
     let mut st = State {
         engine: Engine::new(Default::default()),
         hotkey: Hotkey::CtrlShift,
@@ -218,24 +253,42 @@ fn new_state(shared: &Arc<Mutex<Shared>>) -> State {
         browser_now: false,
         own_window: false,
         macros_wanted: false,
-        inputs: Vec::with_capacity(128),
+        per_app: false,
+        paced_apps: Vec::new(),
+        pace: Duration::ZERO,
+        settle: Duration::ZERO,
+        paced_now: false,
+        last_send: None,
+        memory,
+        target: None,
+        out: Outbox::default(),
     };
     apply_shared(&mut st, shared);
     st
 }
 
+/// Load the shared settings and macros into the hook's own state, then look at
+/// the focused window again (the settings may change how it is treated).
 fn apply_shared(st: &mut State, shared: &Arc<Mutex<Shared>>) {
-    if let Ok(g) = shared.lock() {
+    {
+        let g = lock(shared);
         st.engine.set_config(g.settings.engine.clone());
         st.engine.set_macros(g.macros.clone());
         st.macros_wanted = g.settings.engine.macros_enabled;
         st.hotkey = g.settings.hotkey;
         st.excluded = g.settings.excluded_apps.clone();
+        st.per_app = g.settings.remember_app_mode;
+        st.paced_apps = g.settings.paced_apps.clone();
+        st.pace = Duration::from_millis(g.settings.pace_ms as u64);
+        st.settle = Duration::from_millis(g.settings.settle_ms as u64);
     }
-    st.sync_macros();
+    if !st.per_app {
+        st.target = None;
+    }
     st.swallowed = [false; 256];
     st.combo = false;
-    refresh_focus();
+    // Called on this state directly: `refresh_focus` cannot borrow it again.
+    st.update_focus(unsafe { GetForegroundWindow() });
 }
 
 fn reset_engine() {
@@ -261,7 +314,8 @@ fn refresh_focus() {
 }
 
 impl State {
-    /// Recompute the per-window flags for `hwnd` and drop any half-typed word.
+    /// Recompute the per-window flags for `hwnd`, drop any half-typed word and
+    /// switch to the mode remembered for the program.
     fn update_focus(&mut self, hwnd: HWND) {
         let (can, exe) = unsafe { inspect_window(hwnd) };
         self.fg = hwnd as isize;
@@ -271,6 +325,55 @@ impl State {
         self.can_inject = can;
         self.excluded_now = exe.as_ref().is_some_and(|e| self.excluded.contains(e));
         self.browser_now = exe.as_deref().is_some_and(is_browser);
+        self.paced_now = exe.as_ref().is_some_and(|e| self.paced_apps.contains(e));
+        trace!(
+            "F focus exe={:?} inject_ok={} excluded={} paced={} browser={}",
+            exe,
+            can,
+            self.excluded_now,
+            self.paced_now,
+            self.browser_now
+        );
+        if let Some(exe) = exe {
+            if !unsafe { is_shell_surface(hwnd) } {
+                self.enter_app(exe);
+            }
+        }
+    }
+
+    /// A program came into focus. Remember the mode the previous one was left
+    /// in, then switch to the mode this one had. A program seen for the first
+    /// time keeps the current mode.
+    fn enter_app(&mut self, exe: String) {
+        if !self.per_app {
+            return;
+        }
+        let now = VIETNAMESE.load(Ordering::Relaxed);
+        let (mut changed, mode) = {
+            let mut m = lock(&self.memory);
+            let left = self.target.as_ref().is_some_and(|prev| m.set(prev, now));
+            (left, m.get(&exe).unwrap_or(now))
+        };
+        self.target = Some(exe);
+        if mode != now {
+            VIETNAMESE.store(mode, Ordering::Relaxed);
+            changed = true;
+        }
+        if changed {
+            notify_ui();
+        }
+    }
+
+    /// The mode was switched (hotkey, tray, settings window): drop the word in
+    /// progress and remember the mode for the program in focus.
+    fn mode_changed(&mut self) {
+        self.engine.reset();
+        self.combo = false;
+        if self.per_app {
+            if let Some(exe) = &self.target {
+                lock(&self.memory).set(exe, VIETNAMESE.load(Ordering::Relaxed));
+            }
+        }
     }
 
     /// Macros are off in VibeKey's own windows: typing `vn` in the macro
@@ -325,6 +428,21 @@ unsafe fn inspect_window(hwnd: HWND) -> (bool, Option<String>) {
         CloseHandle(h);
         (can, exe)
     }
+}
+
+/// The taskbar and the tray overflow. Clicking the tray icon moves focus
+/// there, but they are not programs the user types into, so they must not
+/// count as leaving the program that had focus.
+unsafe fn is_shell_surface(hwnd: HWND) -> bool {
+    let mut buf = [0u16; 64];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 {
+        return false;
+    }
+    matches!(
+        String::from_utf16_lossy(&buf[..n as usize]).as_str(),
+        "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "NotifyIconOverflowWindow" | "TopLevelWindowForOverflowXamlIsland"
+    )
 }
 
 /// Web browsers whose address bar and search boxes complete text inline.
@@ -406,6 +524,18 @@ impl State {
         // Skip our own output and Unicode packets (another IME's text). Other
         // injected keys (remote desktop, on-screen keyboards) are processed
         // like real ones so Vietnamese typing works through them too.
+        trace!(
+            "K {} vk={:02X} sc={:04X} flags={:02X}{}",
+            match msg {
+                WM_KEYDOWN | WM_SYSKEYDOWN => "down",
+                WM_KEYUP | WM_SYSKEYUP => "up  ",
+                _ => "??  ",
+            },
+            k.vkCode,
+            k.scanCode,
+            k.flags,
+            if k.dwExtraInfo == MAGIC { " OURS" } else { "" }
+        );
         if k.dwExtraInfo == MAGIC || k.vkCode == VK_PACKET as u32 {
             return false;
         }
@@ -473,13 +603,28 @@ impl State {
             return false;
         }
 
+        // Paced programs: give the program time to finish the previous
+        // correction before this key is handled, and pause inside the next one.
+        let pace = self.paced_now.then_some(self.pace);
+        if self.paced_now {
+            if let Some(left) = self.last_send.and_then(|t| self.settle.checked_sub(t.elapsed())) {
+                std::thread::sleep(left);
+            }
+        }
+
+        // `send` takes the pieces it needs instead of `&mut self`, so the text
+        // can stay borrowed from the engine and no copy of it is made.
         if vk == VK_BACK as u32 {
             return match self.engine.backspace() {
-                Action::Pass => false,
+                Action::Pass => {
+                    trace!("E backspace -> pass");
+                    false
+                }
                 Action::Replace { backspaces, text, .. } => {
-                    let (b, t) = (backspaces, text.to_owned());
                     self.swallowed[vk as usize] = true;
-                    self.send(b, &t, None)
+                    send(&mut self.out, self.browser_now, pace, backspaces, text, None);
+                    self.sent();
+                    true
                 }
             };
         }
@@ -491,77 +636,238 @@ impl State {
         let numpad = (VK_NUMPAD0 as u32..=VK_DIVIDE as u32).contains(&vk);
         let action = if numpad { self.engine.literal(c) } else { self.engine.key(c) };
         match action {
-            Action::Pass => false,
-            Action::Replace { backspaces, text, resend } => {
-                let t = text.to_owned();
-                self.swallowed[vk as usize] = true;
-                self.send(backspaces, &t, resend.then_some(c))
+            Action::Pass => {
+                trace!("E key={:?} -> pass", c);
+                false
             }
+            Action::Replace { backspaces, text, resend } => {
+                self.swallowed[vk as usize] = true;
+                send(&mut self.out, self.browser_now, pace, backspaces, text, resend.then_some(c));
+                self.sent();
+                true
+            }
+        }
+    }
+
+    /// Note the time of a correction, so the next key can wait for it to settle.
+    fn sent(&mut self) {
+        if self.paced_now {
+            self.last_send = Some(Instant::now());
         }
     }
 
     fn toggle(&mut self) {
-        let now = !VIETNAMESE.load(Ordering::Relaxed);
-        VIETNAMESE.store(now, Ordering::Relaxed);
-        self.engine.reset();
+        VIETNAMESE.fetch_xor(true, Ordering::Relaxed);
+        self.mode_changed();
         notify_ui();
-    }
-
-    /// Delete `backspaces` characters, type `text`, then optionally `after`.
-    /// Returns true (the original key is swallowed).
-    fn send(&mut self, backspaces: usize, text: &str, after: Option<char>) -> bool {
-        self.inputs.clear();
-        // Browser address bars and search boxes select an inline suggestion
-        // after the typed text, and Backspace then deletes only that
-        // selection. Typing a throwaway character replaces the selection (or
-        // just appends when there is none); one extra Backspace removes it.
-        let eater = self.browser_now && backspaces > 0;
-        if eater {
-            push_unit(&mut self.inputs, SUGGESTION_EATER, false);
-            push_unit(&mut self.inputs, SUGGESTION_EATER, true);
-        }
-        for _ in 0..backspaces + eater as usize {
-            push_vk(&mut self.inputs, VK_BACK, false);
-            push_vk(&mut self.inputs, VK_BACK, true);
-        }
-        for u in text.encode_utf16() {
-            push_unit(&mut self.inputs, u, false);
-            push_unit(&mut self.inputs, u, true);
-        }
-        if let Some(c) = after {
-            match c {
-                '\r' | '\n' => {
-                    push_vk(&mut self.inputs, VK_RETURN, false);
-                    push_vk(&mut self.inputs, VK_RETURN, true);
-                }
-                '\t' => {
-                    push_vk(&mut self.inputs, VK_TAB, false);
-                    push_vk(&mut self.inputs, VK_TAB, true);
-                }
-                _ => {
-                    let mut b = [0u16; 2];
-                    for u in c.encode_utf16(&mut b) {
-                        push_unit(&mut self.inputs, *u, false);
-                        push_unit(&mut self.inputs, *u, true);
-                    }
-                }
-            }
-        }
-        if !self.inputs.is_empty() {
-            unsafe {
-                SendInput(
-                    self.inputs.len() as u32,
-                    self.inputs.as_ptr(),
-                    std::mem::size_of::<INPUT>() as i32,
-                );
-            }
-        }
-        true
     }
 }
 
-fn push_vk(v: &mut Vec<INPUT>, vk: u16, up: bool) {
-    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+/// The events of one correction, and where each step ends. A program that
+/// cannot cope with a whole batch (see `paced_apps`) gets one step at a time.
+#[derive(Default)]
+struct Outbox {
+    inputs: Vec<INPUT>,
+    ends: Vec<usize>,
+}
+
+impl Outbox {
+    fn clear(&mut self) {
+        self.inputs.clear();
+        self.ends.clear();
+    }
+
+    /// Close the step being built (nothing happens if it is empty).
+    fn step(&mut self) {
+        if self.inputs.len() > self.ends.last().copied().unwrap_or(0) {
+            self.ends.push(self.inputs.len());
+        }
+    }
+}
+
+/// How to type characters with real key events, for the focused window.
+/// Unicode key events share one "current character" slot per thread, which a
+/// slow program reads late, after a newer one has overwritten it (`instead`
+/// became `ddddddd` in Windows Notepad). Real key events do not have that
+/// problem, so ASCII letters, digits and the space bar use them.
+struct RealKeys {
+    layout: HKL,
+    caps: bool,
+    shift_down: bool,
+}
+
+impl RealKeys {
+    fn now() -> RealKeys {
+        unsafe {
+            let tid = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+            RealKeys {
+                layout: GetKeyboardLayout(tid),
+                caps: GetKeyState(VK_CAPITAL as i32) & 1 != 0,
+                shift_down: is_down(VK_SHIFT),
+            }
+        }
+    }
+
+    /// (virtual key, wrap it in Shift) for `c`, or `None` when it must be sent
+    /// as a Unicode character instead.
+    fn plan(&self, c: char) -> Option<(u16, bool)> {
+        if c == ' ' {
+            return (!self.shift_down).then_some((VK_SPACE, false));
+        }
+        if !c.is_ascii_alphanumeric() {
+            return None;
+        }
+        let r = unsafe { VkKeyScanExW(c as u16, self.layout) };
+        // -1: no such key. Ctrl, Alt and AltGr need modifiers we do not send.
+        if r == -1 || (r >> 8) & 0x0E != 0 {
+            return None;
+        }
+        let mut shift = (r >> 8) & 1 != 0;
+        if c.is_ascii_alphabetic() && self.caps {
+            shift = !shift;
+        }
+        // Shift already held by the user: fine when it is wanted, and we must
+        // not inject a Shift release; when it is not wanted, fall back.
+        match (shift, self.shift_down) {
+            (true, true) => Some(((r & 0xFF) as u16, false)),
+            (false, true) => None,
+            (s, false) => Some(((r & 0xFF) as u16, s)),
+        }
+    }
+
+    fn push(&self, out: &mut Outbox, vk: u16, shift: bool) {
+        let scan = scan_code(vk);
+        if shift {
+            push_vk(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), false);
+        }
+        push_vk(&mut out.inputs, vk, scan, false);
+        push_vk(&mut out.inputs, vk, scan, true);
+        if shift {
+            push_vk(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), true);
+        }
+    }
+}
+
+/// Type `c`: with real key events when `keys` allows it, else as Unicode.
+/// A Unicode character is a step of its own, a run of real keys is one step.
+fn type_char(out: &mut Outbox, keys: Option<&RealKeys>, c: char) {
+    if let Some(k) = keys {
+        if let Some((vk, shift)) = k.plan(c) {
+            k.push(out, vk, shift);
+            return;
+        }
+    }
+    out.step();
+    let mut b = [0u16; 2];
+    for u in c.encode_utf16(&mut b) {
+        push_unit(&mut out.inputs, *u, false);
+        push_unit(&mut out.inputs, *u, true);
+    }
+    out.step();
+}
+
+/// Delete `backspaces` characters, type `text`, then optionally `after`.
+/// `browser` says the focused program is a web browser. With `pace` the
+/// program is a paced one: real keys for ASCII, and a pause between steps.
+fn send(out: &mut Outbox, browser: bool, pace: Option<Duration>, backspaces: usize, text: &str, after: Option<char>) {
+    out.clear();
+    // Browser address bars and search boxes select an inline suggestion
+    // after the typed text, and Backspace then deletes only that
+    // selection. Typing a throwaway character replaces the selection (or
+    // just appends when there is none); one extra Backspace removes it.
+    let eater = browser && backspaces > 0;
+    if eater {
+        push_unit(&mut out.inputs, SUGGESTION_EATER, false);
+        push_unit(&mut out.inputs, SUGGESTION_EATER, true);
+    }
+    let erase = backspaces + eater as usize;
+    if erase > 0 {
+        let scan = scan_code(VK_BACK);
+        for _ in 0..erase {
+            push_vk(&mut out.inputs, VK_BACK, scan, false);
+            push_vk(&mut out.inputs, VK_BACK, scan, true);
+        }
+    }
+    out.step();
+    let keys = pace.map(|_| RealKeys::now());
+    for c in text.chars() {
+        type_char(out, keys.as_ref(), c);
+    }
+    if let Some(c) = after {
+        match c {
+            '\r' | '\n' | '\t' => {
+                let vk = if c == '\t' { VK_TAB } else { VK_RETURN };
+                let scan = scan_code(vk);
+                push_vk(&mut out.inputs, vk, scan, false);
+                push_vk(&mut out.inputs, vk, scan, true);
+            }
+            _ => type_char(out, keys.as_ref(), c),
+        }
+    }
+    out.step();
+    trace!(
+        "E send bs={} text={:?} after={:?} browser={} pace={:?} events={} steps={}",
+        backspaces,
+        text,
+        after,
+        browser,
+        pace,
+        out.inputs.len(),
+        out.ends.len()
+    );
+    match pace {
+        Some(gap) if !gap.is_zero() => {
+            // Keep the whole correction inside MAX_PACED_TOTAL.
+            let gap = gap.min(MAX_PACED_TOTAL / out.ends.len().max(1) as u32);
+            let mut from = 0;
+            for (i, &to) in out.ends.iter().enumerate() {
+                if i > 0 {
+                    pause(gap);
+                }
+                post_inputs(&out.inputs[from..to]);
+                from = to;
+            }
+        }
+        _ => post_inputs(&out.inputs),
+    }
+}
+
+/// Longest the paced steps of one correction may take in all.
+const MAX_PACED_TOTAL: Duration = Duration::from_millis(150);
+
+/// Wait for `d` without giving up the processor: `Sleep` rounds a few
+/// milliseconds up to a whole timer tick (about 15 ms).
+fn pause(d: Duration) {
+    let end = Instant::now() + d;
+    while Instant::now() < end {
+        std::hint::spin_loop();
+    }
+}
+
+fn post_inputs(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    if crate::trace::enabled() {
+        let keys: Vec<String> = inputs
+            .iter()
+            .filter(|i| unsafe { i.Anonymous.ki.dwFlags } & KEYEVENTF_KEYUP == 0)
+            .map(|i| unsafe {
+                let ki = i.Anonymous.ki;
+                if ki.dwFlags & KEYEVENTF_UNICODE != 0 { format!("U+{:04X}", ki.wScan) } else { format!("vk{:02X}", ki.wVk) }
+            })
+            .collect();
+        let err = if (sent as usize) < inputs.len() { unsafe { GetLastError() } } else { 0 };
+        trace!("S post {}/{} accepted keys={} err={}", sent, inputs.len(), keys.join(" "), err);
+    }
+}
+
+fn scan_code(vk: u16) -> u16 {
+    unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 }
+}
+
+fn push_vk(v: &mut Vec<INPUT>, vk: u16, scan: u16, up: bool) {
     v.push(INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {

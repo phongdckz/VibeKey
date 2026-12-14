@@ -1,8 +1,9 @@
 //! Process-wide state shared by the shell, the settings window and the hook.
 
-use crate::config::{Paths, Settings};
-use crate::hook::HookHandle;
-use std::sync::{Mutex, OnceLock};
+use crate::config::{Paths, Settings, write_atomic};
+use crate::hook::{self, HookHandle};
+use crate::state::ModeMemory;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 pub struct App {
@@ -10,16 +11,22 @@ pub struct App {
     settings: Mutex<Settings>,
     hook: Mutex<Option<HookHandle>>,
     macros_stamp: Mutex<Option<SystemTime>>,
+    /// Per-program typing modes. The hook thread changes them; this side saves them.
+    memory: Arc<Mutex<ModeMemory>>,
+    /// The state file text last written, so an unchanged state is not rewritten.
+    state_written: Mutex<String>,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
 
-pub fn init(paths: Paths, settings: Settings) -> &'static App {
+pub fn init(paths: Paths, settings: Settings, memory: ModeMemory) -> &'static App {
     APP.get_or_init(|| App {
         paths,
         settings: Mutex::new(settings),
         hook: Mutex::new(None),
         macros_stamp: Mutex::new(None),
+        memory: Arc::new(Mutex::new(memory)),
+        state_written: Mutex::new(String::new()),
     })
 }
 
@@ -43,6 +50,21 @@ impl App {
 
     pub fn take_hook(&self) -> Option<HookHandle> {
         lock(&self.hook).take()
+    }
+
+    /// The per-program modes, shared with the hook thread.
+    pub fn memory(&self) -> Arc<Mutex<ModeMemory>> {
+        self.memory.clone()
+    }
+
+    /// Write the current mode and the per-program modes to `vibekey.state`,
+    /// unless nothing changed since the last write. Not for the hook thread.
+    pub fn save_state(&self) {
+        let text = lock(&self.memory).to_text(hook::is_vietnamese());
+        let mut written = lock(&self.state_written);
+        if *written != text && write_atomic(&self.paths.state, &text).is_ok() {
+            *written = text;
+        }
     }
 
     /// Store, save and apply new settings.

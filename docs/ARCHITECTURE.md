@@ -17,9 +17,17 @@ crates/
   vibekey/                    Windows application (windows-sys only)
     src/hook.rs               low-level hooks, SendInput, hotkeys
     src/shell.rs              hidden window, tray icon and menu
-    src/ui.rs                 settings window (hand-drawn flat controls)
+    src/ui/                   settings window (hand-drawn flat controls)
+      mod.rs                  constants, control types, the Ui state struct
+      theme.rs                colours, dark mode, strings lookup, frame theme
+      model.rs                what each control reads and changes (no drawing)
+      paint.rs                layout and painting, one path for measure and draw
+      window.rs               window class, creation, sizing, message loop
     src/gfx.rs                GDI+ wrapper: rounded shapes, text, icon
     src/config.rs             settings and macro files, portable paths
+    src/state.rs              remembered typing mode: last run and per program
+    src/macro_editor.rs       macro editor window (native controls)
+    src/macro_file.rs         macros.txt as a line model that keeps comments
     src/i18n.rs               Vietnamese and English strings
     src/app.rs                shared state between threads
     src/autostart.rs          optional HKCU Run entry
@@ -69,7 +77,7 @@ key(c)
 
 ### Auto-restore and foreign words
 
-When a word becomes invalid (for example `windows`, `www`) the engine sets `foreign`, which stops all transforms for the rest of the word. At the word break, if the word contains transformed letters and was never edited with Backspace, the engine replaces it with the raw keystrokes (`resend` also re-sends the break key).
+When a word becomes invalid (for example `windows`, `www`) the engine sets `foreign`, which stops all transforms for the rest of the word. At the word break, if the word contains transformed letters and the raw keystrokes are known, the engine replaces it with them (`resend` also re-sends the break key).
 
 ### Limits
 
@@ -131,3 +139,12 @@ cargo run -p vibekey --example make_icon -- crates\vibekey\assets\vibekey.ico pr
 ## Size
 
 The release profile uses `opt-level = "z"`, link-time optimisation, one codegen unit, `panic = "abort"` and symbol stripping. The only run-time dependency is `windows-sys`, which compiles to direct imports. `embed-resource` is a build-time dependency only. GDI+ ships with Windows.
+
+### Backspace and the raw keys
+
+`Word::raw` holds the keys typed in the word. After a Backspace there are two ways to keep it usable for auto-restore:
+
+1. `Word::resync_raw`: when no tone or mark is left, each letter came from exactly one key, so `raw` is rebuilt from the letters (a Telex `w` that became `u` + horn is spelled `w` again). Exact and cheap.
+2. `Engine::repair_raw`: when a mark survives, try dropping 1 to 3 keys (latest first, words up to 16 keys) and keep the first list that a scratch engine (`probe`) types into exactly the text on screen. If none fits, `edited` stays set and the word is not restored.
+
+At a word break, `Engine::restore_keys` drops tone keys that a later key replaced, again only when typing the rest still shows the same text. Both searches run on the hook thread; the worst case measured was about 120 microseconds in a release build.

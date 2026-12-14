@@ -6,7 +6,7 @@ About tab, so the file list there is incomplete). User-facing behaviour and sett
 
 ## What it is
 
-A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 280 KB), no installer, no network,
+A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 350 KB), no installer, no network,
 no runtime dependency except `windows-sys`. Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
 window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.0 (see `Cargo.toml`).
 
@@ -27,7 +27,14 @@ crates/vibekey/                  Windows app (windows-sys only; all `unsafe` liv
   src/main.rs                    start-up, single instance mutex, message loop (calls macro_editor::pre_translate)
   src/hook.rs                    low-level keyboard/mouse hooks, SendInput, hotkeys, the Engine (own thread)
   src/shell.rs                   hidden "VibeKeyShell" window: tray icon, tray menu, 3 s macro-file poll timer
-  src/ui.rs                      settings window "VibeKeySettings", hand-drawn with GDI+ (4 tabs)
+  src/ui/                        settings window "VibeKeySettings", hand-drawn with GDI+ (4 tabs), split by job:
+    mod.rs                         constants, Field / Btn / Id / Hit, the Ui struct, re-exports (the public surface)
+    theme.rs                       Theme, system_is_dark, strings_for, apply_frame_theme
+    model.rs                       what controls read and change, activate, tabs, hit test (no drawing)
+    paint.rs                       layout (measure + paint in one pass), draw_row, draw_button, About card
+    window.rs                      window class, show(), sizing, wnd_proc
+  src/trace.rs                   opt-in diagnostic log (trace=true), written by its own thread, never from the hook
+  src/state.rs                   ModeMemory: last mode + per-program mode, vibekey.state text (pure, tested)
   src/macro_editor.rs            macro editor window "VibeKeyMacros", NATIVE controls (list view + edits)
   src/macro_file.rs              macros.txt as a line model that keeps comments and unreadable lines (pure, testable)
   src/gfx.rs                     GDI+ wrapper, logo and icon drawing
@@ -72,12 +79,17 @@ moved by hand.
   expand on a word break (space, Enter, punctuation). `macro_auto_case` adapts to `Vn` / `VN`.
 - Changing the macro file: the shell timer polls its mtime every 3 s and reloads; the editor calls
   `app().refresh_macros_if_changed()` after saving to apply at once.
+- `vibekey.state` (next to the ini) holds the mode of the last run (`mode=vi|en`) and `app=<exe>;<vi|en>` lines (max 256,
+  least recently changed dropped first). There is NO start-up setting: the app starts in the saved mode (Vietnamese on
+  the first run). The old `start_vietnamese` ini key is ignored. The hook thread never writes files: it changes
+  `ModeMemory` (shared `Arc<Mutex>`) and posts `WM_APP_STATE`; the shell restarts a 2 s `TIMER_SAVE`, and
+  `app().save_state()` writes only if the text changed. `main` saves once more after the hook thread has stopped.
 
 ## The two windows (different UI technology on purpose)
 
-- Settings (`ui.rs`): custom-drawn GDI+, no child controls. `Ui::layout(cv: Option<&Canvas>, ...)` is ONE code path for
+- Settings (`ui/`): custom-drawn GDI+, no child controls. `Ui::layout(cv: Option<&Canvas>, ...)` is ONE code path for
   measuring (cv = None) and painting; hit rectangles are produced by the same pass. Add a setting by: field in
-  `config::Settings` + parse/serialize in `config.rs`, a `Field` variant + `rows_for` entry in `ui.rs`, strings in BOTH
+  `config::Settings` + parse/serialize in `config.rs`, a `Field` variant (`ui/mod.rs`) + `rows_for` entry and toggle/choice handling (`ui/model.rs`), strings in BOTH
   `VI` and `EN`, and the engine `Config` if it affects typing.
 - Macro editor (`macro_editor.rs`): native `SysListView32` (virtual, `LVS_OWNERDATA`, rows read from `MacroFile`), two
   `EDIT` boxes, buttons. Themed with `SetWindowTheme` (`DarkMode_Explorer` / `DarkMode_CFD`) plus `WM_CTLCOLOR*` and
@@ -97,8 +109,23 @@ fast or Windows removes the hook, so no file I/O there.
 Hook quirks worth knowing:
 - Macros are switched off while the foreground window belongs to VibeKey's own process (`State::sync_macros`,
   `own_window`), otherwise typing `vn` in the macro editor would expand before it can be added.
-- `apply_shared` runs while `STATE` is mutably borrowed, so the `refresh_focus()` call inside it silently does nothing
-  (try_borrow_mut fails). Focus is re-checked on every key down instead. Do not rely on `refresh_focus` there.
+- `refresh_focus()` uses `try_borrow_mut` on `STATE` and silently does nothing when `STATE` is already borrowed. Code
+  that runs with `STATE` borrowed (`apply_shared`, `on_key`) must call `State::update_focus` on `self` directly, as
+  `apply_shared` now does. Focus is also re-checked on every key down.
+- Unicode key events (`VK_PACKET`, what `push_unit` sends) share one per-thread "current character" slot that the target
+  reads when it translates the key. A slow target (Windows 11 Notepad) reads it after the next packet overwrote it, so a
+  batch of packets comes out as wrong letters (`instead` -> `ddddddd`, `ín` -> `nn`). Pausing between packets did NOT
+  fix it. What fixed it: for programs in `Settings::paced_apps` (default `notepad.exe`), `send` types ASCII letters,
+  digits and space with real key events (`RealKeys::plan`: layout, CapsLock and a held Shift are respected, otherwise it
+  falls back to a packet) and sends each remaining packet as its own step (`Outbox`). Found with `trace=true` (see
+  `trace.rs`; the log holds typed text, never commit or upload it). The hook sees none of its own injected events.
+- Per-program mode (`State::enter_app`, `mode_changed`): on focus change the mode of the program being left is stored,
+  then the mode stored for the new one is applied (a program never seen keeps the current mode). Ignored as "not a
+  program": VibeKey's own windows, windows `inspect_window` cannot open (no exe name), and the taskbar / tray overflow
+  (`is_shell_surface`; `Shell_TrayWnd`, `Shell_SecondaryTrayWnd` and `TopLevelWindowForOverflowXamlIsland` were seen on
+  this Windows 11 machine, `NotifyIconOverflowWindow` is the Windows 10 name), so a tray click does not count as leaving
+  the program. Store apps share `ApplicationFrameHost.exe`, so they share one mode. A real tray click, real focus
+  changes and typing were not exercised from this machine. The shell also saves on `WM_ENDSESSION`.
 - The foreground WinEvent hook uses `WINEVENT_SKIPOWNPROCESS`, so entering VibeKey's own windows is detected only on the
   next key press.
 

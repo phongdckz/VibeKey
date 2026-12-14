@@ -16,6 +16,9 @@ mod macro_editor;
 mod macro_file;
 #[cfg(windows)]
 mod shell;
+mod state;
+#[cfg(windows)]
+mod trace;
 #[cfg(windows)]
 mod ui;
 
@@ -52,7 +55,22 @@ fn main() {
     if first_run {
         let _ = paths.save_settings(&settings);
     }
-    let app = app::init(paths, settings.clone());
+    // Start in the mode of the last run (Vietnamese on the very first start).
+    // A program with its own remembered mode takes over once it has focus.
+    let (last_mode, memory) = paths.load_mode_memory();
+    if settings.trace {
+        trace::init(
+            &paths.dir.join("vibekey-trace.log"),
+            &format!(
+                "; VibeKey trace. It contains the keys typed in the focused program: do not share it unless you are sure.\n; version {} paced_apps={:?} pace_ms={} settle_ms={}\n; columns: ms since start, event\n",
+                env!("CARGO_PKG_VERSION"),
+                settings.paced_apps,
+                settings.pace_ms,
+                settings.settle_ms
+            ),
+        );
+    }
+    let app = app::init(paths, settings.clone(), memory);
 
     let Some(_gdiplus) = gfx::Startup::new() else {
         return;
@@ -61,7 +79,7 @@ fn main() {
     let Some(hwnd) = shell::create() else {
         return;
     };
-    match hook::start(settings, macros, hwnd) {
+    match hook::start(settings, macros, hwnd, last_mode.unwrap_or(true), app.memory()) {
         Ok(h) => app.set_hook(h),
         Err(_) => unsafe {
             DestroyWindow(hwnd);
@@ -85,9 +103,11 @@ fn main() {
             DispatchMessageW(&msg);
         }
     }
+    // The hook thread has stopped, so the mode and the per-program modes are final.
     if let Some(h) = app.take_hook() {
         h.shutdown();
     }
+    app.save_state();
 }
 
 #[cfg(not(windows))]

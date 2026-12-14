@@ -21,6 +21,9 @@ pub const WM_REFRESH: u32 = WM_APP + 4;
 /// Posted by a second instance: open the settings window.
 pub const WM_SHOW_SETTINGS: u32 = WM_APP + 3;
 const TIMER_MACROS: usize = 1;
+/// Fires once, `SAVE_DELAY_MS` after the last mode change, to save the state.
+const TIMER_SAVE: usize = 2;
+const SAVE_DELAY_MS: u32 = 2000;
 const ID_TOGGLE: usize = 1;
 const ID_SETTINGS: usize = 2;
 const ID_MACROS: usize = 3;
@@ -241,20 +244,38 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             hook::WM_APP_STATE | WM_REFRESH => {
                 tray_update(hwnd, sh);
+                if msg == hook::WM_APP_STATE {
+                    // Restarting the timer on every change saves once things settle.
+                    SetTimer(hwnd, TIMER_SAVE, SAVE_DELAY_MS, None);
+                }
                 0
             }
             WM_SHOW_SETTINGS => {
                 ui::show();
                 0
             }
+            // Logoff or shutdown ends the process without a normal exit, so
+            // save the mode now (the last 2 s of changes would be lost).
+            WM_ENDSESSION => {
+                if wp != 0 {
+                    app().save_state();
+                }
+                0
+            }
             WM_TIMER => {
-                if wp == TIMER_MACROS {
-                    app().refresh_macros_if_changed();
+                match wp {
+                    TIMER_MACROS => app().refresh_macros_if_changed(),
+                    TIMER_SAVE => {
+                        KillTimer(hwnd, TIMER_SAVE);
+                        app().save_state();
+                    }
+                    _ => {}
                 }
                 0
             }
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_MACROS);
+                KillTimer(hwnd, TIMER_SAVE);
                 tray_remove(hwnd, sh);
                 PostQuitMessage(0);
                 0

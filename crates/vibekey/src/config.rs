@@ -5,14 +5,20 @@
 //! and every value is checked against a fixed set, so a damaged file can never
 //! put the program in an undefined state.
 
+use crate::state::ModeMemory;
 use std::path::{Path, PathBuf};
 use vibekey_engine::{Config as EngineConfig, InputMethod, ToneStyle};
 
 pub const INI_NAME: &str = "vibekey.ini";
 pub const MACROS_NAME: &str = "macros.txt";
+pub const STATE_NAME: &str = "vibekey.state";
 /// Largest settings or macro file the program reads (and the macro editor writes).
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 const MAX_EXCLUDED: usize = 64;
+/// Upper limits for the pacing settings: the hook must return in well under
+/// the 300 ms Windows allows, or Windows removes it.
+pub const MAX_PACE_MS: u32 = 20;
+pub const MAX_SETTLE_MS: u32 = 60;
 
 /// Key combination that switches Vietnamese on and off.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,7 +41,16 @@ pub struct Settings {
     pub engine: EngineConfig,
     pub hotkey: Hotkey,
     pub language: Language,
-    pub start_vietnamese: bool,
+    /// Keep a separate Vietnamese / English mode for each program.
+    pub remember_app_mode: bool,
+    /// Lower-case executable names that need slower, paced corrections (experimental).
+    pub paced_apps: Vec<String>,
+    /// Pause between the Backspaces and the new text, in ms (0 to MAX_PACE_MS).
+    pub pace_ms: u32,
+    /// Wait after a correction before handling the next key, in ms (0 to MAX_SETTLE_MS).
+    pub settle_ms: u32,
+    /// Write `vibekey-trace.log` next to the settings (diagnostics, off by default).
+    pub trace: bool,
     /// Lower-case executable names where VibeKey stays out of the way.
     pub excluded_apps: Vec<String>,
 }
@@ -49,7 +64,11 @@ impl Default for Settings {
             },
             hotkey: Hotkey::CtrlShift,
             language: Language::Auto,
-            start_vietnamese: true,
+            remember_app_mode: true,
+            paced_apps: vec!["notepad.exe".to_string()],
+            pace_ms: 5,
+            settle_ms: 30,
+            trace: false,
             excluded_apps: Vec::new(),
         }
     }
@@ -99,7 +118,7 @@ impl Settings {
                 "auto_restore" => set(&mut s.engine.auto_restore, v),
                 "macros" => set(&mut s.engine.macros_enabled, v),
                 "macro_auto_case" => set(&mut s.engine.macro_auto_case, v),
-                "start_vietnamese" => set(&mut s.start_vietnamese, v),
+                "remember_app_mode" => set(&mut s.remember_app_mode, v),
                 "hotkey" => match v.to_ascii_lowercase().as_str() {
                     "ctrl+shift" => s.hotkey = Hotkey::CtrlShift,
                     "alt+z" => s.hotkey = Hotkey::AltZ,
@@ -114,6 +133,10 @@ impl Settings {
                     _ => {}
                 },
                 "excluded_apps" => s.excluded_apps = exe_list(v),
+                "paced_apps" => s.paced_apps = exe_list(v),
+                "pace_ms" => set_ms(&mut s.pace_ms, v, MAX_PACE_MS),
+                "settle_ms" => set_ms(&mut s.settle_ms, v, MAX_SETTLE_MS),
+                "trace" => set(&mut s.trace, v),
                 _ => {}
             }
         }
@@ -135,9 +158,17 @@ impl Settings {
              macro_auto_case={}\n\
              hotkey={}\n\
              language={}\n\
-             start_vietnamese={}\n\
+             remember_app_mode={}\n\
              ; Programs (executable names, separated by ;) where VibeKey does nothing.\n\
-             excluded_apps={}\n",
+             excluded_apps={}\n\
+             ; Programs that drop or reorder corrections (Windows Notepad). Empty turns this off.\n\
+             ; VibeKey pauses pace_ms between the Backspaces and the new text, and waits\n\
+             ; settle_ms after a correction before the next key. Default: paced_apps=notepad.exe\n\
+             paced_apps={}\n\
+             pace_ms={}\n\
+             settle_ms={}\n\
+             ; Diagnostics: log every key and correction to vibekey-trace.log (restart to apply).\n\
+             trace={}\n",
             match e.method {
                 InputMethod::Telex => "telex",
                 InputMethod::SimpleTelex => "simple_telex",
@@ -163,9 +194,20 @@ impl Settings {
                 Language::Vietnamese => "vi",
                 Language::English => "en",
             },
-            b(self.start_vietnamese),
+            b(self.remember_app_mode),
             self.excluded_apps.join(";"),
+            self.paced_apps.join(";"),
+            self.pace_ms,
+            self.settle_ms,
+            b(self.trace),
         )
+    }
+}
+
+/// A whole number of milliseconds, capped at `max`; anything else is ignored.
+fn set_ms(slot: &mut u32, v: &str, max: u32) {
+    if let Ok(n) = v.parse::<u32>() {
+        *slot = n.min(max);
     }
 }
 
@@ -181,6 +223,8 @@ pub struct Paths {
     pub dir: PathBuf,
     pub ini: PathBuf,
     pub macros: PathBuf,
+    /// The remembered typing mode (see `state.rs`).
+    pub state: PathBuf,
     /// Running from a folder the program can write to (USB stick, unzip folder).
     pub portable: bool,
 }
@@ -207,6 +251,7 @@ impl Paths {
         Paths {
             ini: dir.join(INI_NAME),
             macros: dir.join(MACROS_NAME),
+            state: dir.join(STATE_NAME),
             dir,
             portable,
         }
@@ -227,6 +272,15 @@ impl Paths {
         match read_limited(&self.macros) {
             Some(t) => vibekey_engine::MacroTable::parse(&t),
             None => vibekey_engine::MacroTable::new(),
+        }
+    }
+
+    /// The mode of the last run (`None` on the first start) and the modes
+    /// remembered per program.
+    pub fn load_mode_memory(&self) -> (Option<bool>, ModeMemory) {
+        match read_limited(&self.state) {
+            Some(t) => ModeMemory::parse(&t),
+            None => (None, ModeMemory::default()),
         }
     }
 
@@ -287,8 +341,48 @@ mod tests {
         s.engine.free_marking = false;
         s.hotkey = Hotkey::AltZ;
         s.language = Language::English;
+        s.remember_app_mode = false;
+        s.paced_apps = vec!["notepad.exe".into()];
+        s.pace_ms = 12;
+        s.settle_ms = 0;
+        s.trace = true;
         s.excluded_apps = vec!["game.exe".into(), "code.exe".into()];
         assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn pacing_values_are_capped() {
+        let s = Settings::parse("pace_ms=9999\nsettle_ms=abc\npaced_apps=Notepad.EXE;a\\b\n");
+        assert_eq!(s.pace_ms, MAX_PACE_MS);
+        assert_eq!(s.settle_ms, Settings::default().settle_ms);
+        assert_eq!(s.paced_apps, vec!["notepad.exe".to_string()]);
+        // Windows Notepad is paced out of the box; an empty list turns that off.
+        assert_eq!(Settings::default().paced_apps, vec!["notepad.exe".to_string()]);
+        assert!(Settings::parse("paced_apps=\n").paced_apps.is_empty());
+    }
+
+    #[test]
+    fn removed_start_setting_is_ignored() {
+        // Files written by older versions still load; the key does nothing now.
+        let s = Settings::parse("start_vietnamese=false\nmethod=vni\n");
+        assert_eq!(s.engine.method, InputMethod::Vni);
+        assert!(!s.to_text().contains("start_vietnamese"));
+        assert!(s.remember_app_mode);
+    }
+
+    #[test]
+    fn mode_memory_file() {
+        let dir = std::env::temp_dir().join(format!("vibekey-state-test-{}", std::process::id()));
+        let p = Paths::locate(&dir, None);
+        // No file yet: first start.
+        assert_eq!(p.load_mode_memory(), (None, ModeMemory::default()));
+        let mut m = ModeMemory::default();
+        m.set("chrome.exe", false);
+        write_atomic(&p.state, &m.to_text(false)).unwrap();
+        let (last, back) = p.load_mode_memory();
+        assert_eq!(last, Some(false));
+        assert_eq!(back.get("chrome.exe"), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
