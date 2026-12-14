@@ -14,6 +14,7 @@ crates/
     src/macros.rs             abbreviation table
     src/engine.rs             public API, screen diff, word breaks
     tests/typing.rs           golden tests and a random-input sync test
+    benches/engine.rs         std-only benchmark and output fingerprint (cargo bench)
   vibekey/                    Windows application (windows-sys only)
     src/hook.rs               low-level hooks, SendInput, hotkeys
     src/shell.rs              hidden window, tray icon and menu
@@ -58,7 +59,7 @@ A word is a list of `Letter { base, mark, upper, synth }` plus a single `Tone`.
 ```text
 key(c)
   -> classify(method, c)            Op::Tone | Roof | Hook | Stroke | Insert | None
-  -> word.try_edit(op)              transactional: apply, validate, roll back if invalid
+  -> word.feed(c)                   try_edit(op): apply, validate, roll back if invalid
   -> render new text
   -> diff(previous render, new)     common prefix is kept
   -> Action::Pass | Action::Replace { backspaces, text, resend }
@@ -74,6 +75,7 @@ key(c)
 - `Pending` covers shapes that are not words yet but can become one (`uo` heading for `ươ`, `ie` heading for `iê`). Marks are never rejected while a word is pending.
 - Special cases: `qu` and `gi` absorb the following `u` or `i`. `gh` and `ngh` go with front vowels, `k` goes with front vowels and `y`, `c` and `ng` do not.
 - Words ending in `c`, `ch`, `p`, `t` only accept the acute and dot-below tones.
+- The tables stay readable lists in the source. At build time they are packed into integers and sorted (`const fn`), so a lookup is a binary search over `u64` values and not a scan with slice compares. Unit tests compare every lookup with a plain scan of the original table.
 
 ### Auto-restore and foreign words
 
@@ -145,6 +147,10 @@ The release profile uses `opt-level = "z"`, link-time optimisation, one codegen 
 `Word::raw` holds the keys typed in the word. After a Backspace there are two ways to keep it usable for auto-restore:
 
 1. `Word::resync_raw`: when no tone or mark is left, each letter came from exactly one key, so `raw` is rebuilt from the letters (a Telex `w` that became `u` + horn is spelled `w` again). Exact and cheap.
-2. `Engine::repair_raw`: when a mark survives, try dropping 1 to 3 keys (latest first, words up to 16 keys) and keep the first list that a scratch engine (`probe`) types into exactly the text on screen. If none fits, `edited` stays set and the word is not restored.
+2. `Engine::repair_raw`: when a mark survives, try dropping 1 to 3 keys (latest first, words up to 16 keys) and keep the first list that types into exactly the text on screen. If none fits, `edited` stays set and the word is not restored.
 
-At a word break, `Engine::restore_keys` drops tone keys that a later key replaced, again only when typing the rest still shows the same text. Both searches run on the hook thread; the worst case measured was about 120 microseconds in a release build.
+At a word break, `Engine::restore_keys` drops tone keys that a later key replaced, again only when typing the rest still shows the same text.
+
+Both searches run on the hook thread and share one way of trying a key list: `Word::replay` applies the keys to a scratch `Word` with no rendering or diffing, and the word is rendered once at the end and compared. Nothing is allocated per trial (`Engine` keeps the scratch words and strings). `repair_raw` saves the word after every prefix of the keys and starts each trial from the state just before its first dropped key. `restore_keys` keeps the state of the keys before the one it is testing, for the same reason.
+
+Cost, release build (`cargo bench -p vibekey-engine`): a repair after a typical word such as `chuyeenj` takes about 1 microsecond. The worst case found by search (`ruowsowowrjxrx`, 469 trials) takes about 0.35 milliseconds, once per word at most.

@@ -8,7 +8,7 @@ About tab, so the file list there is incomplete). User-facing behaviour and sett
 
 A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 350 KB), no installer, no network,
 no runtime dependency except `windows-sys`. Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
-window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.0 (see `Cargo.toml`).
+window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.1 (see `Cargo.toml`).
 
 ## Workspace
 
@@ -23,6 +23,7 @@ crates/vibekey-engine/           PURE Rust. No I/O, no platform code, #![forbid(
   src/macros.rs                  MacroTable (parse/expand), check_entry + EntryError (shared validation)
   src/engine.rs                  public API: Engine::key / backspace / literal -> Action::{Pass, Replace}
   tests/typing.rs                golden tests + random-input consistency test
+  benches/engine.rs              std-only benchmark + output fingerprint (harness = false)
 crates/vibekey/                  Windows app (windows-sys only; all `unsafe` lives here)
   src/main.rs                    start-up, single instance mutex, message loop (calls macro_editor::pre_translate)
   src/hook.rs                    low-level keyboard/mouse hooks, SendInput, hotkeys, the Engine (own thread)
@@ -54,7 +55,16 @@ Dependency direction is one way: `vibekey` -> `vibekey-engine`. Keep platform co
 cargo test --workspace          :: engine unit + golden tests, config, macro_file tests
 cargo clippy --workspace --all-targets   :: kept at zero warnings
 cargo build --release           :: target\release\vibekey.exe
+cargo bench -p vibekey-engine   :: engine timings (release profile, so opt-level z like the shipped exe)
 ```
+
+Performance work on the engine: run `cargo bench -p vibekey-engine` before and after. A speed change must not change
+output, so also run `BENCH_FINGERPRINT=1 cargo bench -p vibekey-engine` (hashes every Action over 48 configs, ends with an
+`ALL <hash>` line) and diff the two outputs. The fingerprint's random streams do NOT separate every variant (a refused
+replay key left untouched vs the word cleared gave the same hash), so for changes to `replay`, `repair_raw` or
+`restore_keys` also run `BENCH_EXHAUSTIVE=1 cargo bench -p vibekey-engine` (every sequence of up to 8 events over
+bracket / tone / Backspace alphabets, about 25 s) and compare its `EXHAUSTIVE ALL` hash with the one from the old code. The replay searches (`Engine::repair_raw`, `restore_keys`) and `ortho::check`
+are the hot spots; `opt-level = "z"` makes slice compares and table scans expensive, so tables are packed integers.
 
 `target/` and `/ref/` (third-party reference material) are git-ignored. `Cargo.lock` is tracked.
 

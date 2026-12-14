@@ -3,8 +3,8 @@
 use crate::macros::MacroTable;
 use crate::method::{Op, classify};
 use crate::ortho::Check;
-use crate::types::{Config, Letter};
-use crate::word::{Outcome, Word};
+use crate::types::Config;
+use crate::word::Word;
 
 /// Longest word the engine tracks. A longer one is treated as if the user had
 /// started a new word, so memory use is fixed.
@@ -32,9 +32,15 @@ pub struct Engine {
     shown: String,
     scratch: String,
     macros: MacroTable,
-    /// A second engine used to check which typed keys produce a given text
-    /// (built on first use).
-    probe: Option<Box<Engine>>,
+    /// Work space for the replay searches (`repair_raw`, `restore_keys`):
+    /// a word to type trial key lists into, the state of the keys already
+    /// agreed on, and the text a trial shows. Kept so no search allocates.
+    trial: Word,
+    prefix: Word,
+    trial_text: String,
+    /// `snaps[k]` is the word after typing the first `k` keys of the word
+    /// being repaired.
+    snaps: Vec<Word>,
 }
 
 /// Most typed keys a Backspace repair will search through, and the most keys
@@ -43,33 +49,29 @@ pub struct Engine {
 const REPAIR_MAX_KEYS: usize = 16;
 const REPAIR_MAX_DROPS: usize = 3;
 
-/// True when typing `keys` into a fresh word shows exactly `want`.
-fn replays_to(probe: &mut Option<Box<Engine>>, cfg: &Config, keys: &[char], want: &str) -> bool {
-    let mut p = probe.take().unwrap_or_else(|| Box::new(Engine::new(cfg.clone())));
-    p.cfg = Config {
-        macros_enabled: false,
-        ..cfg.clone()
-    };
-    p.reset();
-    for &c in keys {
-        p.process(c, true);
+/// True when typing `keys` without the entries at `drop` into a fresh word
+/// shows exactly `want`. `drop` is in descending order, so its last entry is
+/// the first key that differs: the trial starts from `snaps[that index]`
+/// (the word after the keys before it) and types only the rest. Nothing is
+/// sent anywhere, so the word is only rendered once, at the end.
+fn replays_to(
+    snaps: &[Word],
+    trial: &mut Word,
+    text: &mut String,
+    cfg: &Config,
+    keys: &[char],
+    drop: &[usize],
+    want: &str,
+) -> bool {
+    let first = drop[drop.len() - 1];
+    trial.copy_from(&snaps[first]);
+    for (i, &c) in keys.iter().enumerate().skip(first) {
+        if !drop.contains(&i) {
+            trial.replay(c, cfg);
+        }
     }
-    let ok = p.shown == want;
-    *probe = Some(p);
-    ok
-}
-
-/// `keys` without the entries at `drop` (indices, any order).
-fn without(keys: &[char], drop: &[usize]) -> Vec<char> {
-    keys.iter()
-        .enumerate()
-        .filter(|(i, _)| !drop.contains(i))
-        .map(|(_, c)| *c)
-        .collect()
-}
-
-fn is_word_break(c: char) -> bool {
-    c.is_ascii() && !c.is_ascii_alphanumeric()
+    trial.render_into(text, cfg);
+    text == want
 }
 
 /// (characters to delete, byte offset in `new` where typing starts)
@@ -97,7 +99,10 @@ impl Engine {
             shown: String::with_capacity(64),
             scratch: String::with_capacity(64),
             macros: MacroTable::new(),
-            probe: None,
+            trial: Word::default(),
+            prefix: Word::default(),
+            trial_text: String::with_capacity(64),
+            snaps: Vec::new(),
         }
     }
 
@@ -169,23 +174,43 @@ impl Engine {
     /// it again shows exactly what is on screen, so a wrong guess is never
     /// kept. If nothing fits, the word stays marked `edited` (no restore).
     fn repair_raw(&mut self) {
-        let keys = &self.word.raw;
-        let n = keys.len();
+        let n = self.word.raw.len();
         if n == 0 || n > REPAIR_MAX_KEYS {
             return;
         }
-        let mut found = None;
-        let mut try_drop = |probe: &mut Option<Box<Engine>>, drop: &[usize]| {
-            let trial = without(keys, drop);
-            if replays_to(probe, &self.cfg, &trial, &self.scratch) {
-                found = Some(trial);
-                return true;
+        let mut keys = std::mem::take(&mut self.word.raw);
+        // The word after each prefix of the keys (the last key is never the
+        // start of a trial, so `n` states cover them all).
+        while self.snaps.len() < n {
+            self.snaps.push(Word::default());
+        }
+        self.snaps[0].clear();
+        for k in 1..n {
+            let (done, rest) = self.snaps.split_at_mut(k);
+            rest[0].copy_from(&done[k - 1]);
+            rest[0].replay(keys[k - 1], &self.cfg);
+        }
+        let mut found: Option<([usize; REPAIR_MAX_DROPS], usize)> = None;
+        let mut try_drop = |drop: &[usize]| {
+            let fits = replays_to(
+                &self.snaps,
+                &mut self.trial,
+                &mut self.trial_text,
+                &self.cfg,
+                &keys,
+                drop,
+                &self.scratch,
+            );
+            if fits {
+                let mut at = [0; REPAIR_MAX_DROPS];
+                at[..drop.len()].copy_from_slice(drop);
+                found = Some((at, drop.len()));
             }
-            false
+            fits
         };
         'search: {
             for a in (0..n).rev() {
-                if try_drop(&mut self.probe, &[a]) {
+                if try_drop(&[a]) {
                     break 'search;
                 }
             }
@@ -194,7 +219,7 @@ impl Engine {
             }
             for a in (1..n).rev() {
                 for b in (0..a).rev() {
-                    if try_drop(&mut self.probe, &[a, b]) {
+                    if try_drop(&[a, b]) {
                         break 'search;
                     }
                 }
@@ -205,17 +230,22 @@ impl Engine {
             for a in (2..n).rev() {
                 for b in (1..a).rev() {
                     for c in (0..b).rev() {
-                        if try_drop(&mut self.probe, &[a, b, c]) {
+                        if try_drop(&[a, b, c]) {
                             break 'search;
                         }
                     }
                 }
             }
         }
-        if let Some(trial) = found {
-            self.word.raw = trial;
+        if let Some((at, len)) = found {
+            let mut i = 0;
+            keys.retain(|_| {
+                i += 1;
+                !at[..len].contains(&(i - 1))
+            });
             self.word.edited = false;
         }
+        self.word.raw = keys;
     }
 
     /// The keys to put back when a non-Vietnamese word ends: everything typed,
@@ -224,15 +254,23 @@ impl Engine {
     /// shows the same text.
     fn restore_keys(&mut self) -> String {
         let mut keys = self.word.raw.clone();
+        // `prefix` holds the word after typing `keys[..i]`. Dropping `keys[i]`
+        // only changes what comes after it, so each trial starts from there.
+        self.prefix.clear();
         let mut i = 0;
         while i < keys.len() && keys.len() <= MAX_WORD {
             if matches!(classify(self.cfg.method, keys[i]), Op::Tone(_)) {
-                let trial = without(&keys, &[i]);
-                if replays_to(&mut self.probe, &self.cfg, &trial, &self.shown) {
-                    keys = trial;
+                self.trial.copy_from(&self.prefix);
+                for &c in &keys[i + 1..] {
+                    self.trial.replay(c, &self.cfg);
+                }
+                self.trial.render_into(&mut self.trial_text, &self.cfg);
+                if self.trial_text == self.shown {
+                    keys.remove(i);
                     continue;
                 }
             }
+            self.prefix.replay(keys[i], &self.cfg);
             i += 1;
         }
         keys.into_iter().collect()
@@ -242,43 +280,8 @@ impl Engine {
         if self.word.letters.len() >= MAX_WORD {
             self.reset();
         }
-        let op = if vietnamese_keys {
-            classify(self.cfg.method, c)
-        } else {
-            Op::None
-        };
-
-        let outcome = if op == Op::None || self.word.foreign {
-            Outcome::NotApplicable
-        } else {
-            match op {
-                Op::Tone(t) => self.word.apply_tone(t, &self.cfg),
-                Op::Roof(t) => self.word.apply_roof(t, &self.cfg),
-                Op::Hook(k) => self.word.apply_hook(k, c, &self.cfg),
-                Op::Stroke => self.word.apply_stroke(),
-                Op::Insert(l) => self.insert(l),
-                Op::None => Outcome::NotApplicable,
-            }
-        };
-
-        match outcome {
-            Outcome::Applied => self.word.raw.push(c),
-            Outcome::Undone => {
-                self.word.raw.push(c);
-                self.word.push_literal(c, &self.cfg);
-                self.word.foreign = true;
-            }
-            Outcome::Reverted => {
-                self.word.raw.push(c);
-                self.word.foreign = true;
-            }
-            Outcome::NotApplicable => {
-                if is_word_break(c) {
-                    return self.word_break(c);
-                }
-                self.word.raw.push(c);
-                self.word.push_literal(c, &self.cfg);
-            }
+        if !self.word.feed(c, vietnamese_keys, &self.cfg) {
+            return self.word_break(c);
         }
 
         self.word.render_into(&mut self.scratch, &self.cfg);
@@ -296,14 +299,6 @@ impl Engine {
                 resend: false,
             }
         }
-    }
-
-    fn insert(&mut self, l: Letter) -> Outcome {
-        self.word.letters.push(l);
-        if self.cfg.spell_check && self.word.validity() == Check::Invalid {
-            self.word.foreign = true;
-        }
-        Outcome::Applied
     }
 
     /// A character that ends the word: expand a macro, restore the typed keys

@@ -30,20 +30,32 @@ fn tone_col(t: Tone) -> usize {
     }
 }
 
+/// Index into `VOWELS` of the row for this letter, if it is one of them.
+fn vowel_row(base: char, mark: Mark) -> Option<usize> {
+    Some(match (base, mark) {
+        ('a', Mark::None) => 0,
+        ('a', Mark::Breve) => 1,
+        ('a', Mark::Circumflex) => 2,
+        ('e', Mark::None) => 3,
+        ('e', Mark::Circumflex) => 4,
+        ('i', Mark::None) => 5,
+        ('o', Mark::None) => 6,
+        ('o', Mark::Circumflex) => 7,
+        ('o', Mark::Horn) => 8,
+        ('u', Mark::None) => 9,
+        ('u', Mark::Horn) => 10,
+        ('y', Mark::None) => 11,
+        _ => return None,
+    })
+}
+
 /// Render one letter. `tone` is only meaningful for vowels.
 pub fn glyph(l: &Letter, tone: Tone) -> char {
     let lower = if l.base == 'd' && l.mark == Mark::Stroke {
         'đ'
     } else {
-        let mut found = None;
-        for (b, m, row) in VOWELS.iter() {
-            if *b == l.base && *m == l.mark {
-                found = Some(row[tone_col(tone)]);
-                break;
-            }
-        }
-        match found {
-            Some(c) => c,
+        match vowel_row(l.base, l.mark) {
+            Some(i) => VOWELS[i].2[tone_col(tone)],
             None => l.base,
         }
     };
@@ -65,6 +77,27 @@ mod tests {
             for c in row {
                 assert_eq!(c.to_string().chars().count(), 1);
                 assert!((*c as u32) < 0x1EFA && (*c as u32) >= 0x61, "{c}");
+            }
+        }
+    }
+
+    #[test]
+    fn row_index_matches_the_table() {
+        let marks = [
+            Mark::None,
+            Mark::Circumflex,
+            Mark::Breve,
+            Mark::Horn,
+            Mark::Stroke,
+        ];
+        for (i, (b, m, _)) in VOWELS.iter().enumerate() {
+            assert_eq!(vowel_row(*b, *m), Some(i));
+        }
+        // Everything else (no row in the table) is not a vowel row.
+        for base in 'a'..='z' {
+            for m in marks {
+                let scan = VOWELS.iter().position(|(b, mk, _)| *b == base && *mk == m);
+                assert_eq!(vowel_row(base, m), scan, "{base} {m:?}");
             }
         }
     }

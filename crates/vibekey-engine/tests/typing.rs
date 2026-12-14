@@ -418,6 +418,33 @@ fn backspace_keeps_auto_restore_when_no_mark_is_left() {
 }
 
 #[test]
+fn replayed_keys_may_end_a_word() {
+    // Telex `[` is the letter "ơ" while the word is Vietnamese, but plain
+    // punctuation once the word is foreign. Dropping an earlier key while
+    // restoring or repairing can flip that, so a replay meets a key that ends
+    // the word. Expected texts are what the engine did before the replays were
+    // made cheaper.
+    check(
+        &telex(),
+        &[
+            ("asz[ ", "asz[ "),
+            ("tasz[ ", "tasz[ "),
+            ("vasz{ ", "vasz{ "),
+            ("uwz[ ", "uwz[ "),
+            ("ofz[ ", "ofz[ "),
+            ("asz] x", "asz] x"),
+            ("az[ x", "az[ x"),
+            ("ass[ ", "as[ "),
+            ("ujz[ ", "uơ "),
+            ("asz[", "aơ"),
+            // The same words with a Backspace before the word ends.
+            ("asz[\u{8} ", "a "),
+            ("asz[\u{8}\u{8} ", " "),
+        ],
+    );
+}
+
+#[test]
 fn backspace_with_a_surviving_mark_restores_the_known_keys() {
     check(
         &telex(),

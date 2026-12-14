@@ -2,8 +2,9 @@
 //! to it. All tone placement is derived when rendering, so no transformation
 //! has to move a tone mark by hand.
 
+use crate::engine::MAX_WORD;
 use crate::glyph::glyph;
-use crate::method::HookKind;
+use crate::method::{HookKind, Op, classify};
 use crate::ortho::{Check, check, segment, tone_index};
 use crate::types::{Config, Letter, Mark, Tone};
 
@@ -37,6 +38,11 @@ pub(crate) struct Word {
     pub edited: bool,
 }
 
+/// True for a character that ends the word being typed.
+pub(crate) fn is_word_break(c: char) -> bool {
+    c.is_ascii() && !c.is_ascii_alphanumeric()
+}
+
 impl Word {
     pub fn clear(&mut self) {
         self.letters.clear();
@@ -48,6 +54,83 @@ impl Word {
 
     pub fn is_empty(&self) -> bool {
         self.letters.is_empty()
+    }
+
+    /// Make `self` a copy of `other`, reusing the buffers already allocated.
+    pub fn copy_from(&mut self, other: &Word) {
+        self.letters.clear();
+        self.letters.extend_from_slice(&other.letters);
+        self.raw.clear();
+        self.raw.extend_from_slice(&other.raw);
+        self.tone = other.tone;
+        self.foreign = other.foreign;
+        self.edited = other.edited;
+    }
+
+    /// Apply one typed key to the word without rendering anything. Returns
+    /// `false`, leaving the word untouched, when the key ends the word. The
+    /// caller has already started a new word if this one was full.
+    pub fn feed(&mut self, c: char, vietnamese_keys: bool, cfg: &Config) -> bool {
+        let op = if vietnamese_keys {
+            classify(cfg.method, c)
+        } else {
+            Op::None
+        };
+        let outcome = if op == Op::None || self.foreign {
+            Outcome::NotApplicable
+        } else {
+            match op {
+                Op::Tone(t) => self.apply_tone(t, cfg),
+                Op::Roof(t) => self.apply_roof(t, cfg),
+                Op::Hook(k) => self.apply_hook(k, c, cfg),
+                Op::Stroke => self.apply_stroke(),
+                Op::Insert(l) => self.insert(l, cfg),
+                Op::None => Outcome::NotApplicable,
+            }
+        };
+        match outcome {
+            Outcome::Applied => self.raw.push(c),
+            Outcome::Undone => {
+                self.raw.push(c);
+                self.push_literal(c, cfg);
+                self.foreign = true;
+            }
+            Outcome::Reverted => {
+                self.raw.push(c);
+                self.foreign = true;
+            }
+            Outcome::NotApplicable => {
+                if is_word_break(c) {
+                    return false;
+                }
+                self.raw.push(c);
+                self.push_literal(c, cfg);
+            }
+        }
+        true
+    }
+
+    /// Type one key of a recorded word again, exactly as `Engine::key` would
+    /// (including starting over when the word is full). `raw` can hold a key
+    /// that ends a word: Telex `[` is a letter while the word is Vietnamese
+    /// but plain punctuation once an earlier dropped key has made the word
+    /// foreign. As in `Engine::key`, such a key ends the word, so a new one
+    /// starts.
+    pub fn replay(&mut self, c: char, cfg: &Config) {
+        if self.letters.len() >= MAX_WORD {
+            self.clear();
+        }
+        if !self.feed(c, true, cfg) {
+            self.clear();
+        }
+    }
+
+    fn insert(&mut self, l: Letter, cfg: &Config) -> Outcome {
+        self.letters.push(l);
+        if cfg.spell_check && self.validity() == Check::Invalid {
+            self.foreign = true;
+        }
+        Outcome::Applied
     }
 
     pub fn render_into(&self, out: &mut String, cfg: &Config) {

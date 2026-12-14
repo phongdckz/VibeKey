@@ -19,22 +19,113 @@ const NH: u8 = 32;
 const P: u8 = 64;
 const T: u8 = 128;
 
-const FINALS: [(&[u8], u8); 8] = [
-    (b"c", C),
-    (b"ch", CH),
-    (b"m", M),
-    (b"n", N),
-    (b"ng", NG),
-    (b"nh", NH),
-    (b"p", P),
-    (b"t", T),
+/// Finals that stop the air (c, ch, p, t): they only carry acute or dot-below.
+const STOPS: u8 = C | CH | P | T;
+
+/// Up to eight ASCII bytes as one integer, so tables can be searched with
+/// integer compares instead of slice compares. No table entry or key holds a
+/// zero byte, so two different byte strings never give the same number.
+const fn pack(b: &[u8]) -> u64 {
+    let mut v = 0u64;
+    let mut i = 0;
+    while i < b.len() {
+        v = (v << 8) | b[i] as u64;
+        i += 1;
+    }
+    v
+}
+
+/// `pack` of the first `n` bytes.
+const fn pack_n(b: &[u8], n: usize) -> u64 {
+    let mut v = 0u64;
+    let mut i = 0;
+    while i < n {
+        v = (v << 8) | b[i] as u64;
+        i += 1;
+    }
+    v
+}
+
+/// `a` in ascending order (insertion sort, runs while the program is built).
+const fn sorted<const N: usize>(mut a: [u64; N]) -> [u64; N] {
+    let mut i = 1;
+    while i < N {
+        let x = a[i];
+        let mut j = i;
+        while j > 0 && a[j - 1] > x {
+            a[j] = a[j - 1];
+            j -= 1;
+        }
+        a[j] = x;
+        i += 1;
+    }
+    a
+}
+
+const FINALS: [(u64, u8); 8] = [
+    (pack(b"c"), C),
+    (pack(b"ch"), CH),
+    (pack(b"m"), M),
+    (pack(b"n"), N),
+    (pack(b"ng"), NG),
+    (pack(b"nh"), NH),
+    (pack(b"p"), P),
+    (pack(b"t"), T),
 ];
+
+/// Longest initial consonant, in bytes.
+const MAX_INITIAL: usize = 3;
 
 /// Initial consonants. `D` stands for "đ".
 const INITIALS: [&[u8]; 27] = [
     b"b", b"c", b"ch", b"d", b"D", b"g", b"gh", b"gi", b"h", b"k", b"kh", b"l", b"m", b"n", b"ng",
     b"ngh", b"nh", b"p", b"ph", b"qu", b"r", b"s", b"t", b"th", b"tr", b"v", b"x",
 ];
+
+/// `INITIALS` packed and sorted, for a binary search.
+static INITIAL_SET: [u64; INITIALS.len()] = {
+    let mut a = [0u64; INITIALS.len()];
+    let mut i = 0;
+    while i < a.len() {
+        assert!(INITIALS[i].len() <= MAX_INITIAL);
+        a[i] = pack(INITIALS[i]);
+        i += 1;
+    }
+    sorted(a)
+};
+
+const PREFIX_COUNT: usize = {
+    let mut n = 0;
+    let mut i = 0;
+    while i < INITIALS.len() {
+        n += INITIALS[i].len();
+        i += 1;
+    }
+    n
+};
+
+/// Every non-empty start of an initial ("n", "ng", "ngh" ...), packed and
+/// sorted: what a word made only of consonants may still grow into.
+static INITIAL_PREFIXES: [u64; PREFIX_COUNT] = {
+    let mut a = [0u64; PREFIX_COUNT];
+    let mut at = 0;
+    let mut i = 0;
+    while i < INITIALS.len() {
+        let mut n = 1;
+        while n <= INITIALS[i].len() {
+            a[at] = pack_n(INITIALS[i], n);
+            at += 1;
+            n += 1;
+        }
+        i += 1;
+    }
+    sorted(a)
+};
+
+/// Is `b` (at most `MAX_INITIAL` bytes) in the sorted packed `set`?
+fn in_set(set: &[u64], b: &[u8]) -> bool {
+    b.len() <= MAX_INITIAL && set.binary_search(&pack(b)).is_ok()
+}
 
 struct Nucleus {
     spec: &'static [u8],
@@ -243,8 +334,36 @@ fn nucleus_key(prefix: Option<u8>, ls: &[Letter]) -> Option<Key> {
     Some(k)
 }
 
+/// Longest nucleus spec, in bytes, that `NUC_INDEX` can hold next to its index.
+const MAX_SPEC: usize = 7;
+
+/// For every nucleus: its packed spec in the high bytes and its place in
+/// `NUCLEI` in the low byte, sorted. A lookup is a binary search.
+static NUC_INDEX: [u64; NUCLEI.len()] = {
+    assert!(NUCLEI.len() <= 256);
+    let mut a = [0u64; NUCLEI.len()];
+    let mut i = 0;
+    while i < a.len() {
+        assert!(NUCLEI[i].spec.len() <= MAX_SPEC);
+        a[i] = (pack(NUCLEI[i].spec) << 8) | i as u64;
+        i += 1;
+    }
+    sorted(a)
+};
+
 fn lookup_nucleus(key: &[u8]) -> Option<&'static Nucleus> {
-    NUCLEI.iter().find(|n| n.spec == key)
+    if key.len() > MAX_SPEC {
+        return None;
+    }
+    let want = pack(key) << 8;
+    // First entry not below `want`; it matches when only the index differs.
+    let at = NUC_INDEX.partition_point(|&e| e < want);
+    let e = *NUC_INDEX.get(at)?;
+    if e >> 8 == want >> 8 {
+        Some(&NUCLEI[(e & 0xFF) as usize])
+    } else {
+        None
+    }
 }
 
 /// First letter of a nucleus spec including its mark (for example `e^`).
@@ -280,10 +399,10 @@ pub fn check(l: &[Letter], tone: Tone) -> Check {
         if !s.fin.is_empty() {
             return Check::Invalid;
         }
-        let ok = init.is_empty() || INITIALS.iter().any(|i| i.starts_with(init));
+        let ok = init.is_empty() || in_set(&INITIAL_PREFIXES, init);
         return if ok { Check::Valid } else { Check::Invalid };
     }
-    if !init.is_empty() && !INITIALS.contains(&init) {
+    if !init.is_empty() && !in_set(&INITIAL_SET, init) {
         return Check::Invalid;
     }
 
@@ -312,20 +431,21 @@ pub fn check(l: &[Letter], tone: Tone) -> Check {
         return Check::Invalid;
     }
 
-    let mut final_bit = 0u8;
     let mut final_stop = false;
     if !s.fin.is_empty() {
         let Some(fk) = consonant_key(&l[s.fin.clone()]) else {
             return Check::Invalid;
         };
-        match FINALS.iter().find(|(name, _)| *name == fk.bytes()) {
-            Some((name, bit)) => {
-                final_bit = *bit;
-                final_stop = matches!(*name, b"c" | b"ch" | b"p" | b"t");
-            }
-            None => return Check::Invalid,
-        }
-        if nucleus.finals & final_bit == 0 {
+        // No final is longer than two letters.
+        let bit = match fk.bytes() {
+            b if b.len() > 2 => return Check::Invalid,
+            b => match FINALS.iter().find(|(name, _)| *name == pack(b)) {
+                Some((_, bit)) => *bit,
+                None => return Check::Invalid,
+            },
+        };
+        final_stop = bit & STOPS != 0;
+        if nucleus.finals & bit == 0 {
             return Check::Invalid;
         }
     }
@@ -333,7 +453,6 @@ pub fn check(l: &[Letter], tone: Tone) -> Check {
     if final_stop && matches!(tone, Tone::Grave | Tone::Hook | Tone::Tilde) {
         return Check::Invalid;
     }
-    let _ = final_bit;
 
     if nucleus.complete {
         Check::Valid
@@ -399,6 +518,68 @@ mod tests {
 
     fn ck(s: &str) -> Check {
         check(&word(s), Tone::None)
+    }
+
+    /// Every byte string over `alpha` up to `max_len` long.
+    fn all_strings(alpha: &[u8], max_len: usize) -> Vec<Vec<u8>> {
+        let mut out = vec![Vec::new()];
+        let mut from = 0;
+        for _ in 0..max_len {
+            let to = out.len();
+            for i in from..to {
+                for &c in alpha {
+                    let mut s = out[i].clone();
+                    s.push(c);
+                    out.push(s);
+                }
+            }
+            from = to;
+        }
+        out
+    }
+
+    #[test]
+    fn nucleus_lookup_matches_a_linear_scan() {
+        // Specs are unique, so the first match of a scan is the only match.
+        for (i, n) in NUCLEI.iter().enumerate() {
+            assert!(
+                NUCLEI[..i].iter().all(|m| m.spec != n.spec),
+                "duplicate spec"
+            );
+        }
+        let alpha = b"aeiouy^(+";
+        for key in all_strings(alpha, 6) {
+            let scan = NUCLEI.iter().find(|n| n.spec == key.as_slice());
+            let fast = lookup_nucleus(&key);
+            assert_eq!(
+                scan.map(|n| (n.spec, n.finals, n.complete)),
+                fast.map(|n| (n.spec, n.finals, n.complete)),
+                "{:?}",
+                String::from_utf8_lossy(&key)
+            );
+        }
+        assert!(lookup_nucleus(b"aaaaaaaa").is_none());
+        assert!(lookup_nucleus(b"").is_none());
+    }
+
+    #[test]
+    fn initial_lookup_matches_a_linear_scan() {
+        let alpha = b"bcdDghklmnpqrstvxaeiu";
+        for s in all_strings(alpha, 4) {
+            assert_eq!(
+                in_set(&INITIAL_SET, &s),
+                INITIALS.contains(&s.as_slice()),
+                "{:?}",
+                String::from_utf8_lossy(&s)
+            );
+            let prefix = !s.is_empty() && INITIALS.iter().any(|i| i.starts_with(&s));
+            assert_eq!(
+                !s.is_empty() && in_set(&INITIAL_PREFIXES, &s),
+                prefix,
+                "{:?}",
+                String::from_utf8_lossy(&s)
+            );
+        }
     }
 
     #[test]
