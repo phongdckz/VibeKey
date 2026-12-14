@@ -32,6 +32,40 @@ pub struct Engine {
     shown: String,
     scratch: String,
     macros: MacroTable,
+    /// A second engine used to check which typed keys produce a given text
+    /// (built on first use).
+    probe: Option<Box<Engine>>,
+}
+
+/// Most typed keys a Backspace repair will search through, and the most keys
+/// it will try to drop at once. The search tries every combination, so these
+/// keep the work per Backspace small.
+const REPAIR_MAX_KEYS: usize = 16;
+const REPAIR_MAX_DROPS: usize = 3;
+
+/// True when typing `keys` into a fresh word shows exactly `want`.
+fn replays_to(probe: &mut Option<Box<Engine>>, cfg: &Config, keys: &[char], want: &str) -> bool {
+    let mut p = probe.take().unwrap_or_else(|| Box::new(Engine::new(cfg.clone())));
+    p.cfg = Config {
+        macros_enabled: false,
+        ..cfg.clone()
+    };
+    p.reset();
+    for &c in keys {
+        p.process(c, true);
+    }
+    let ok = p.shown == want;
+    *probe = Some(p);
+    ok
+}
+
+/// `keys` without the entries at `drop` (indices, any order).
+fn without(keys: &[char], drop: &[usize]) -> Vec<char> {
+    keys.iter()
+        .enumerate()
+        .filter(|(i, _)| !drop.contains(i))
+        .map(|(_, c)| *c)
+        .collect()
 }
 
 fn is_word_break(c: char) -> bool {
@@ -63,6 +97,7 @@ impl Engine {
             shown: String::with_capacity(64),
             scratch: String::with_capacity(64),
             macros: MacroTable::new(),
+            probe: None,
         }
     }
 
@@ -106,12 +141,16 @@ impl Engine {
         if self.word.is_empty() {
             return Action::Pass;
         }
+        let was_edited = self.word.edited;
         self.word.backspace(&self.cfg);
         self.word.render_into(&mut self.scratch, &self.cfg);
-        // What the screen shows once the plain Backspace has been applied.
-        let mut expected = self.shown.clone();
-        expected.pop();
-        if expected == self.scratch {
+        if self.word.edited && !was_edited {
+            self.repair_raw();
+        }
+        // What the screen shows once the plain Backspace has been applied:
+        // `shown` without its last character.
+        let keep = self.shown.char_indices().next_back().map_or(0, |(i, _)| i);
+        if self.shown[..keep] == *self.scratch {
             std::mem::swap(&mut self.shown, &mut self.scratch);
             return Action::Pass;
         }
@@ -122,6 +161,81 @@ impl Engine {
             text: &self.shown[at..],
             resend: false,
         }
+    }
+
+    /// After a Backspace that left a tone or mark in the word, find which of
+    /// the typed keys the deleted letters came from. Drops up to
+    /// `REPAIR_MAX_DROPS` keys, latest first, and accepts a list only if typing
+    /// it again shows exactly what is on screen, so a wrong guess is never
+    /// kept. If nothing fits, the word stays marked `edited` (no restore).
+    fn repair_raw(&mut self) {
+        let keys = &self.word.raw;
+        let n = keys.len();
+        if n == 0 || n > REPAIR_MAX_KEYS {
+            return;
+        }
+        let mut found = None;
+        let mut try_drop = |probe: &mut Option<Box<Engine>>, drop: &[usize]| {
+            let trial = without(keys, drop);
+            if replays_to(probe, &self.cfg, &trial, &self.scratch) {
+                found = Some(trial);
+                return true;
+            }
+            false
+        };
+        'search: {
+            for a in (0..n).rev() {
+                if try_drop(&mut self.probe, &[a]) {
+                    break 'search;
+                }
+            }
+            if REPAIR_MAX_DROPS < 2 {
+                break 'search;
+            }
+            for a in (1..n).rev() {
+                for b in (0..a).rev() {
+                    if try_drop(&mut self.probe, &[a, b]) {
+                        break 'search;
+                    }
+                }
+            }
+            if REPAIR_MAX_DROPS < 3 {
+                break 'search;
+            }
+            for a in (2..n).rev() {
+                for b in (1..a).rev() {
+                    for c in (0..b).rev() {
+                        if try_drop(&mut self.probe, &[a, b, c]) {
+                            break 'search;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(trial) = found {
+            self.word.raw = trial;
+            self.word.edited = false;
+        }
+    }
+
+    /// The keys to put back when a non-Vietnamese word ends: everything typed,
+    /// except tone keys that a later key replaced (typing `j` then `s` leaves
+    /// only the `s` on screen). A key is dropped only if typing the rest still
+    /// shows the same text.
+    fn restore_keys(&mut self) -> String {
+        let mut keys = self.word.raw.clone();
+        let mut i = 0;
+        while i < keys.len() && keys.len() <= MAX_WORD {
+            if matches!(classify(self.cfg.method, keys[i]), Op::Tone(_)) {
+                let trial = without(&keys, &[i]);
+                if replays_to(&mut self.probe, &self.cfg, &trial, &self.shown) {
+                    keys = trial;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        keys.into_iter().collect()
     }
 
     fn process(&mut self, c: char, vietnamese_keys: bool) -> Action<'_> {
@@ -208,7 +322,7 @@ impl Engine {
                 && self.word.has_marks()
                 && (self.word.foreign || self.word.validity() != Check::Valid)
             {
-                let raw: String = self.word.raw.iter().collect();
+                let raw = self.restore_keys();
                 if raw != self.shown {
                     replacement = Some(raw);
                 }

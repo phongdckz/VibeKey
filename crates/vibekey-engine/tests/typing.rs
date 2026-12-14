@@ -283,8 +283,10 @@ fn backspace_moves_tone() {
     assert_eq!(run(telex(), "toans\u{8}\u{8}\u{8}\u{8}vieetj"), "việt");
     // Delete a transformed vowel, retype.
     assert_eq!(run(telex(), "taas\u{8}o"), "to");
-    // Restoring is disabled after editing so deliberate text survives.
-    assert_eq!(run(telex(), "windows\u{8}\u{8}s "), "ưindos ");
+    // Restore still works after a Backspace when no tone or mark is left in
+    // the word (the keys are then the letters). "windo" + s was kept as
+    // "ưindos" before; it is now put back to what was typed.
+    assert_eq!(run(telex(), "windows\u{8}\u{8}s "), "windos ");
     assert_eq!(run(telex(), "windows "), "windows ");
 }
 
@@ -395,4 +397,39 @@ fn simulate_on(e: &mut Engine, mut screen: String, input: &str) -> String {
         }
     }
     screen
+}
+
+#[test]
+fn backspace_keeps_auto_restore_when_no_mark_is_left() {
+    // The typed keys still match the text once the deleted letters are gone.
+    check(
+        &telex(),
+        &[
+            ("inte\u{8}\u{8}jection ", "injection "),
+            ("Inte\u{8}\u{8}jection ", "Injection "),
+            ("insx\u{8}\u{8}instead ", "instead "),
+            // A Backspace that empties a marked word starts the next one clean.
+            ("toans\u{8}\u{8}\u{8}\u{8}instead ", "instead "),
+            // Telex `w` on its own, then a typo fixed.
+            ("wik\u{8}ndows ", "windows "),
+            ("Wik\u{8}ndows ", "Windows "),
+        ],
+    );
+}
+
+#[test]
+fn backspace_with_a_surviving_mark_restores_the_known_keys() {
+    check(
+        &telex(),
+        &[
+            // The trace from Notepad: tones typed twice, junk deleted, tone again.
+            ("injfhghg\u{8}\u{8}\u{8}\u{8}stead ", "instead "),
+            ("Injfhghg\u{8}\u{8}\u{8}\u{8}stead ", "Instead "),
+            // A mark survives and the word is not Vietnamese: typed keys come back.
+            ("tieengs\u{8}k ", "tieensk "),
+            // A Vietnamese word edited with Backspace stays as it is.
+            ("tieengs\u{8}\u{8}ng ", "tiếng "),
+            ("vieetx\u{8}j ", "việt "),
+        ],
+    );
 }

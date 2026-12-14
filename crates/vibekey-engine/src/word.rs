@@ -32,7 +32,8 @@ pub(crate) struct Word {
     pub foreign: bool,
     /// Every key typed in this word, for restoring.
     pub raw: Vec<char>,
-    /// Backspace was used; the raw keys no longer match the text.
+    /// A Backspace left a tone or mark in the word, so the raw keys no longer
+    /// match the text and the word is not restored.
     pub edited: bool,
 }
 
@@ -97,12 +98,39 @@ impl Word {
 
     pub fn backspace(&mut self, cfg: &Config) {
         self.letters.pop();
-        self.edited = true;
         if self.letters.is_empty() || segment(&self.letters).nuc.is_empty() {
             self.tone = Tone::None;
         }
         self.foreign = self.letters.iter().any(|l| !l.base.is_ascii_alphabetic())
             || (cfg.spell_check && self.validity() == Check::Invalid);
+        self.resync_raw();
+    }
+
+    /// After a Backspace, make `raw` match the letters again when that can be
+    /// done exactly: with no tone and no mark left, every letter came from one
+    /// key, so the keys are the letters spelled back (a lone Telex `w` that
+    /// became `u` + horn is `w` again). If a mark survived, the keys behind it
+    /// are not known, so `raw` is left alone and `edited` stops restoring.
+    fn resync_raw(&mut self) {
+        let spellable = self.tone == Tone::None
+            && self
+                .letters
+                .iter()
+                .all(|l| l.mark == Mark::None || (l.synth && l.mark == Mark::Horn));
+        if !spellable {
+            self.edited = true;
+            return;
+        }
+        self.raw.clear();
+        for l in &self.letters {
+            let c = if l.synth {
+                if l.upper { 'W' } else { 'w' }
+            } else {
+                glyph(l, Tone::None)
+            };
+            self.raw.push(c);
+        }
+        self.edited = false;
     }
 
     /// Replace up to two letters and optionally the tone; keep the change only
