@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # Reference material (third-party source and binaries, not part of VibeKey)
 /ref/
+
+# Keys and certificates: the update signing key must never be committed
+*.pem
