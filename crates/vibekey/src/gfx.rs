@@ -276,13 +276,12 @@ impl Drop for Canvas<'_> {
 
 const LOGO_RED: Color = rgb(0xC6, 0x28, 0x28);
 const LOGO_BLUE: Color = rgb(0x0F, 0x6C, 0xBD);
-const LOGO_MARK: Color = rgb(0xFF, 0xD4, 0x3B);
 const LOGO_WHITE: Color = rgb(0xFF, 0xFF, 0xFF);
 
 /// Draw the logo into a `size` x `size` square.
 ///
-/// Vietnamese: a white V under a yellow tone mark on red.
-/// English: a white E on blue, without the mark.
+/// Vietnamese: a white V on red.
+/// English: a white E on blue.
 pub fn draw_logo(cv: &Canvas, size: f32, vietnamese: bool) {
     let s = size;
     let p = |x: f32, y: f32| (x * s, y * s);
@@ -290,8 +289,7 @@ pub fn draw_logo(cv: &Canvas, size: f32, vietnamese: bool) {
     // Thinner strokes would fill in at 16 px, so the weight has a floor.
     let stroke = (s * 0.16).max(2.4);
     if vietnamese {
-        cv.polyline(&[p(0.21, 0.39), p(0.50, 0.86), p(0.79, 0.39)], stroke, LOGO_WHITE);
-        cv.polyline(&[p(0.56, 0.25), p(0.70, 0.13)], (s * 0.1).max(1.8), LOGO_MARK);
+        cv.polyline(&[p(0.22, 0.26), p(0.50, 0.74), p(0.78, 0.26)], stroke, LOGO_WHITE);
     } else {
         let bar = (s * 0.14).max(2.2);
         cv.polyline(&[p(0.70, 0.25), p(0.33, 0.25), p(0.33, 0.75), p(0.70, 0.75)], bar, LOGO_WHITE);

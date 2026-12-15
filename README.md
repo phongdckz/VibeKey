@@ -2,7 +2,7 @@
 
 A small, portable Vietnamese keyboard for Windows, written in Rust.
 
-The icon is a white **V** with a yellow tone mark on red while Vietnamese is on, and a white **E** on blue while it is off.
+The icon is a white **V** on red while Vietnamese is on, and a white **E** on blue while it is off.
 
 - One file, about 350 KB, no installer, no DLL, no network access.
 - Telex, Simple Telex and VNI. Output is Unicode.

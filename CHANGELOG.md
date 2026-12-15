@@ -9,6 +9,10 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 - "Restart" item in the tray menu, next to Exit. It saves the state, quits, and starts the exe again.
 
+### Changed
+
+- The Vietnamese icon is a plain white V on red. The yellow tone mark above the V is gone, and the V is centred like the E.
+
 ## [0.1.3] - Dec 15, 2026
 
 ### Added

@@ -130,7 +130,7 @@ Drawn directly with GDI+ (anti-aliased rounded rectangles, Segoe UI Variable, do
 
 ## Logo and icons
 
-`gfx::draw_logo` draws the logo with GDI+ geometry (no font), so the tray icon, the settings window icon and the exe icon come from one routine. Vietnamese mode is a white V under a yellow tone mark (#FFD43B) on red (#C62828). English mode is a white E on blue (#0F6CBD) with no mark. Stroke weights have a floor so the glyph holds up at 16 px.
+`gfx::draw_logo` draws the logo with GDI+ geometry (no font), so the tray icon, the settings window icon and the exe icon come from one routine. Vietnamese mode is a white V on red (#C62828). English mode is a white E on blue (#0F6CBD). Stroke weights have a floor so the glyph holds up at 16 px.
 
 The tray and window icons are rendered at run time for the current mode. The exe icon is `assets/vibekey.ico`, the red (Vietnamese) logo at 16, 20, 24, 32, 40, 48, 64, 128 and 256 px, generated once and checked in. After changing `draw_logo`, regenerate it and look at the preview:
 
