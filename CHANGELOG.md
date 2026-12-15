@@ -5,6 +5,12 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.5] - Dec 15, 2026
+
+### Changed
+
+- Version bump only, with no change to the program. It exists to test the self-update from 0.1.4.
+
 ## [0.1.4] - Dec 15, 2026
 
 ### Added
@@ -103,6 +109,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.5]: https://github.com/phongdckz/VibeKey/compare/0.1.4...0.1.5
 [0.1.4]: https://github.com/phongdckz/VibeKey/compare/0.1.3...0.1.4
 [0.1.3]: https://github.com/phongdckz/VibeKey/compare/0.1.2...0.1.3
 [0.1.2]: https://github.com/phongdckz/VibeKey/compare/0.1.1...0.1.2

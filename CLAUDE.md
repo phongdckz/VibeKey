@@ -8,7 +8,7 @@ About tab, so the file list there is incomplete). User-facing behaviour and sett
 
 A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 450 KB), no installer, no network unless the user turns on the update
 check, no runtime dependency except `windows-sys` and one small signature crate (`ed25519-compact`, update check only). Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
-window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.4 (see `Cargo.toml`).
+window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.5 (see `Cargo.toml`).
 
 ## Workspace
 
@@ -150,7 +150,7 @@ Opt-in (`check_updates`, default false; the About tab button always works). Flow
   BEFORE `Manifest::parse`, builds the asset URL itself (`Manifest::asset_url`, never read from the manifest), checks size,
   `MZ` and SHA-256 (`update_net::sha256`, BCrypt), then `update::swap_in` (rename exe -> `.old`, `.new` -> exe, 5 retries for
   an antivirus lock, undo on failure). A running exe can be renamed but not overwritten, which is the whole trick.
-- `PUBLIC_KEYS` in `update.rs` is the only trust anchor. It holds the release public key (set for 0.1.4); an all-zero
+- `PUBLIC_KEYS` in `update.rs` is the only trust anchor. It holds the release public key (set since 0.1.4); an all-zero
   slot never verifies (fail closed). The private key lives only in the GitHub secret `UPDATE_SIGNING_KEY` and an offline backup;
   never put it, or any token, in the repo. The second slot is for key rotation.
 - Workers (`update_net::spawn_check` / `spawn_install`) run on their own thread, never the hook or UI thread, and report
