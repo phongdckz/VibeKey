@@ -7,7 +7,7 @@ use crate::macro_editor;
 use crate::ui;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
@@ -28,8 +28,17 @@ const ID_TOGGLE: usize = 1;
 const ID_SETTINGS: usize = 2;
 const ID_MACROS: usize = 3;
 const ID_EXIT: usize = 4;
+const ID_RESTART: usize = 5;
 
 static SHELL: AtomicIsize = AtomicIsize::new(0);
+/// Set by the tray menu's Restart item. `main` checks it after the normal
+/// shutdown and starts a new copy of the exe.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+/// True when the shell window was closed through the Restart menu item.
+pub fn restart_requested() -> bool {
+    RESTART.load(Ordering::Relaxed)
+}
 
 pub fn window() -> HWND {
     SHELL.load(Ordering::Relaxed) as HWND
@@ -157,6 +166,7 @@ fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide(t.menu_settings).as_ptr());
         AppendMenuW(menu, MF_STRING, ID_MACROS, wide(t.menu_macros).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        AppendMenuW(menu, MF_STRING, ID_RESTART, wide(t.menu_restart).as_ptr());
         AppendMenuW(menu, MF_STRING, ID_EXIT, wide(t.menu_exit).as_ptr());
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -172,6 +182,10 @@ fn show_menu(hwnd: HWND) {
             }
             ID_SETTINGS => ui::show(),
             ID_MACROS => macro_editor::show(),
+            ID_RESTART => {
+                RESTART.store(true, Ordering::Relaxed);
+                DestroyWindow(hwnd);
+            }
             ID_EXIT => {
                 DestroyWindow(hwnd);
             }

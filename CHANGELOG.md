@@ -3,6 +3,12 @@
 All notable changes to VibeKey. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/). Dates are written as MMM D, YYYY.
 
+## [Unreleased]
+
+### Added
+
+- "Restart" item in the tray menu, next to Exit. It saves the state, quits, and starts the exe again.
+
 ## [0.1.3] - Dec 15, 2026
 
 ### Added

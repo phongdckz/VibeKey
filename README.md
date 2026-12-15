@@ -15,7 +15,7 @@ Status: version 0.1.3. See "Limitations" before relying on it.
 
 1. Run `vibekey.exe`. On the first start the settings window opens.
 2. Type in any program. Switch between Vietnamese and English with the hotkey (default Ctrl+Shift) or by clicking the tray icon.
-3. Double-click the tray icon, or right-click it, for the settings, the macro editor and Exit.
+3. Double-click the tray icon, or right-click it, for the settings, the macro editor, Restart and Exit.
 
 Running it a second time only opens the settings window of the running copy.
 

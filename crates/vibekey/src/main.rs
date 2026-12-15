@@ -32,7 +32,7 @@ fn main() {
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
     // One instance per user session. A second launch just opens the settings.
-    let _guard = unsafe {
+    let guard = unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, wide("Local\\VibeKey.Singleton").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let w = FindWindowW(wide("VibeKeyShell").as_ptr(), std::ptr::null());
@@ -108,6 +108,18 @@ fn main() {
         h.shutdown();
     }
     app.save_state();
+
+    // Restart from the tray menu: the state is saved and the hook is gone, so
+    // release the single-instance mutex (the new copy would otherwise only
+    // forward to this one and quit), then start the exe again.
+    if shell::restart_requested() {
+        unsafe {
+            CloseHandle(guard);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
+        }
+    }
 }
 
 #[cfg(not(windows))]
