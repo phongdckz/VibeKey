@@ -1,14 +1,11 @@
 //! Optional "start with Windows" using the per-user Run key. Nothing is written
 //! unless the user turns the switch on, and turning it off removes the value.
 
+use crate::util::wide;
 use windows_sys::Win32::System::Registry::*;
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const VALUE: &str = "VibeKey";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// The command stored in the Run key: the full path, quoted so a path with
 /// spaces cannot be mis-parsed.

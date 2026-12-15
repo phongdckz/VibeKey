@@ -132,21 +132,26 @@ impl Drop for Gfx {
 pub struct Canvas<'a> {
     g: *mut GpGraphics,
     gfx: &'a Gfx,
-    owned: bool,
 }
 
 impl<'a> Canvas<'a> {
+    /// Take ownership of `g` (deleted on drop) and switch on anti-aliasing.
+    fn new(g: *mut GpGraphics, gfx: &'a Gfx) -> Canvas<'a> {
+        unsafe {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
+        }
+        Canvas { g, gfx }
+    }
+
     pub fn from_hdc(hdc: HDC, gfx: &'a Gfx) -> Option<Canvas<'a>> {
         let mut g: *mut GpGraphics = null_mut();
         if unsafe { GdipCreateFromHDC(hdc, &mut g) } != 0 || g.is_null() {
             return None;
         }
-        unsafe {
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-            GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
-        }
-        Some(Canvas { g, gfx, owned: true })
+        let cv = Canvas::new(g, gfx);
+        unsafe { GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit) };
+        Some(cv)
     }
 
     pub fn clear(&self, c: Color) {
@@ -264,9 +269,7 @@ impl<'a> Canvas<'a> {
 
 impl Drop for Canvas<'_> {
     fn drop(&mut self) {
-        if self.owned {
-            unsafe { GdipDeleteGraphics(self.g) };
-        }
+        unsafe { GdipDeleteGraphics(self.g) };
     }
 }
 
@@ -308,9 +311,7 @@ pub fn render_logo(size: i32, vietnamese: bool, gfx: &Gfx, premultiplied: bool) 
         }
         let mut g: *mut GpGraphics = null_mut();
         GdipGetImageGraphicsContext(bmp as *mut GpImage, &mut g);
-        GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-        GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-        let cv = Canvas { g, gfx, owned: true };
+        let cv = Canvas::new(g, gfx);
         draw_logo(&cv, size as f32, vietnamese);
         drop(cv);
         bmp

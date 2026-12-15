@@ -19,17 +19,6 @@ const VOWELS: [(char, Mark, [char; 6]); 12] = [
     ('y', Mark::None, ['y', 'ý', 'ỳ', 'ỷ', 'ỹ', 'ỵ']),
 ];
 
-fn tone_col(t: Tone) -> usize {
-    match t {
-        Tone::None => 0,
-        Tone::Acute => 1,
-        Tone::Grave => 2,
-        Tone::Hook => 3,
-        Tone::Tilde => 4,
-        Tone::Dot => 5,
-    }
-}
-
 /// Index into `VOWELS` of the row for this letter, if it is one of them.
 fn vowel_row(base: char, mark: Mark) -> Option<usize> {
     Some(match (base, mark) {
@@ -55,7 +44,7 @@ pub fn glyph(l: &Letter, tone: Tone) -> char {
         'đ'
     } else {
         match vowel_row(l.base, l.mark) {
-            Some(i) => VOWELS[i].2[tone_col(tone)],
+            Some(i) => VOWELS[i].2[tone as usize],
             None => l.base,
         }
     };

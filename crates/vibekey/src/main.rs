@@ -24,21 +24,22 @@ mod ui;
 mod update;
 #[cfg(windows)]
 mod update_net;
+#[cfg(windows)]
+mod util;
 
 #[cfg(windows)]
 fn main() {
     use std::path::PathBuf;
+    use util::wide;
     use windows_sys::Win32::Foundation::*;
     use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
 
     // One instance per user session. A second launch just opens the settings.
     let guard = unsafe {
         let h = CreateMutexW(std::ptr::null(), 0, wide("Local\\VibeKey.Singleton").as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            let w = FindWindowW(wide("VibeKeyShell").as_ptr(), std::ptr::null());
+            let w = FindWindowW(wide(shell::CLASS).as_ptr(), std::ptr::null());
             if !w.is_null() {
                 PostMessageW(w, shell::WM_SHOW_SETTINGS, 0, 0);
             }
@@ -121,17 +122,23 @@ fn main() {
         unsafe {
             CloseHandle(guard);
         }
-        let exe = app.exe_path().to_path_buf();
-        let args: Vec<_> = std::env::args_os().skip(1).collect();
-        let child = std::process::Command::new(&exe).args(&args).spawn();
-        // After an update, watch the new instance: if it dies before it shows
-        // its window, put the old exe back and start that instead.
-        if app.watch_restart() {
-            if let (Ok(mut child), update::UpdateState::ReadyToRestart(v)) = (child, app.update_state()) {
-                let wait = std::time::Duration::from_secs(10);
-                if update_net::watch_new_instance(&mut child, &exe, &app.marker_path(), v, wait) == update_net::Watch::RolledBack {
-                    let _ = std::process::Command::new(&exe).args(&args).spawn();
-                }
+        relaunch(app);
+    }
+}
+
+/// Start the exe again with the same arguments. After an update, watch the
+/// new instance: if it dies before it shows its window, put the old exe back
+/// and start that instead.
+#[cfg(windows)]
+fn relaunch(app: &app::App) {
+    let exe = app.exe_path();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let child = std::process::Command::new(exe).args(&args).spawn();
+    if app.watch_restart() {
+        if let (Ok(mut child), update::UpdateState::ReadyToRestart(v)) = (child, app.update_state()) {
+            let wait = std::time::Duration::from_secs(10);
+            if update_net::watch_new_instance(&mut child, exe, &app.marker_path(), v, wait) == update_net::Watch::RolledBack {
+                let _ = std::process::Command::new(exe).args(&args).spawn();
             }
         }
     }

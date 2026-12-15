@@ -3,10 +3,12 @@
 use crate::app::app;
 use crate::gfx::{Gfx, make_icon};
 use crate::hook;
+use crate::i18n::with_version;
 use crate::macro_editor;
 use crate::ui;
 use crate::update::{self, UpdateError, UpdateState};
 use crate::update_net;
+use crate::util::wide;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -16,7 +18,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "VibeKeyShell";
+/// Window class of the tray window; a second instance and the updater look for it.
+pub const CLASS: &str = "VibeKeyShell";
 const WM_TRAY: u32 = WM_APP + 2;
 /// Posted by the settings window after it changed something.
 pub const WM_REFRESH: u32 = WM_APP + 4;
@@ -55,10 +58,6 @@ pub fn restart_requested() -> bool {
 
 pub fn window() -> HWND {
     SHELL.load(Ordering::Relaxed) as HWND
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 struct Shell {
@@ -153,10 +152,16 @@ fn nid(hwnd: HWND, sh: &Shell) -> NOTIFYICONDATAW {
     n.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     n.uCallbackMessage = WM_TRAY;
     n.hIcon = if hook::is_vietnamese() { sh.icon_vn } else { sh.icon_en };
-    for (i, c) in tip_text().encode_utf16().take(n.szTip.len() - 1).enumerate() {
-        n.szTip[i] = c;
-    }
+    copy_wide(&mut n.szTip, &tip_text());
     n
+}
+
+/// Copy `s` into a fixed, zeroed UTF-16 field, cut so the closing 0 still fits.
+fn copy_wide(dst: &mut [u16], s: &str) {
+    let room = dst.len() - 1;
+    for (d, c) in dst[..room].iter_mut().zip(s.encode_utf16()) {
+        *d = c;
+    }
 }
 
 fn tray_add(hwnd: HWND, sh: &Shell) {
@@ -186,26 +191,25 @@ fn show_balloon(hwnd: HWND, sh: &Shell, kind: Balloon, text: &str) {
     let mut n = nid(hwnd, sh);
     n.uFlags |= NIF_INFO;
     n.dwInfoFlags = NIIF_INFO;
-    for (i, c) in text.encode_utf16().take(n.szInfo.len() - 1).enumerate() {
-        n.szInfo[i] = c;
-    }
-    for (i, c) in "VibeKey".encode_utf16().enumerate() {
-        n.szInfoTitle[i] = c;
-    }
+    copy_wide(&mut n.szInfo, text);
+    copy_wide(&mut n.szInfoTitle, "VibeKey");
     unsafe {
         Shell_NotifyIconW(NIM_MODIFY, &n);
     }
     sh.balloon.set(kind);
 }
 
+/// `MessageBoxW` with `MB_SETFOREGROUND`, so the box does not open behind other windows.
+fn message_box(owner: HWND, text: &str, title: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    let (text, title) = (wide(text), wide(title));
+    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), style | MB_SETFOREGROUND) }
+}
+
 /// Ask the user, then start the install. Used by the tray menu, the balloon and the About tab.
 pub fn confirm_update(owner: HWND) {
     let UpdateState::Available(m) = app().update_state() else { return };
     let t = ui::strings_for(&app().settings());
-    let text = wide(&t.ask_install.replace("{}", &m.version.to_string()));
-    let title = wide(t.ask_install_title);
-    let answer = unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
-    if answer == IDYES {
+    if message_box(owner, &with_version(t.ask_install, m.version), t.ask_install_title, MB_YESNO | MB_ICONQUESTION) == IDYES {
         update_net::spawn_install(m);
     }
 }
@@ -234,21 +238,20 @@ fn on_update(hwnd: HWND, sh: &Shell, install_failed: bool) {
     match &state {
         UpdateState::Available(m) => {
             if app().first_notice_of(m.version) {
-                show_balloon(hwnd, sh, Balloon::Update, &t.balloon_update.replace("{}", &m.version.to_string()));
+                show_balloon(hwnd, sh, Balloon::Update, &with_version(t.balloon_update, m.version));
             }
         }
         UpdateState::ReadyToRestart(_) => restart_now(hwnd),
-        UpdateState::Failed(e) if install_failed => unsafe {
+        UpdateState::Failed(e) if install_failed => {
+            let none = std::ptr::null_mut();
             if matches!(e, UpdateError::ReadOnlyFolder | UpdateError::Replace) {
-                let (text, title) = (wide(t.ask_open_page), wide(t.ask_install_title));
-                if MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES {
+                if message_box(none, t.ask_open_page, t.ask_install_title, MB_YESNO | MB_ICONQUESTION) == IDYES {
                     open_release_page(hwnd);
                 }
             } else {
-                let (text, title) = (wide(&t.update_status(&state)), wide(t.ask_install_title));
-                MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+                message_box(none, &t.update_status(&state), t.ask_install_title, MB_OK | MB_ICONERROR);
             }
-        },
+        }
         _ => {}
     }
 }
@@ -280,8 +283,7 @@ fn show_menu(hwnd: HWND) {
         AppendMenuW(menu, MF_STRING, ID_TOGGLE, wide(toggle).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         if let UpdateState::Available(m) = app().update_state() {
-            let label = t.menu_update.replace("{}", &m.version.to_string());
-            AppendMenuW(menu, MF_STRING, ID_UPDATE, wide(&label).as_ptr());
+            AppendMenuW(menu, MF_STRING, ID_UPDATE, wide(&with_version(t.menu_update, m.version)).as_ptr());
         }
         AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide(t.menu_settings).as_ptr());
         AppendMenuW(menu, MF_STRING, ID_MACROS, wide(t.menu_macros).as_ptr());

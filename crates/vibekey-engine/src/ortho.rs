@@ -35,17 +35,6 @@ const fn pack(b: &[u8]) -> u64 {
     v
 }
 
-/// `pack` of the first `n` bytes.
-const fn pack_n(b: &[u8], n: usize) -> u64 {
-    let mut v = 0u64;
-    let mut i = 0;
-    while i < n {
-        v = (v << 8) | b[i] as u64;
-        i += 1;
-    }
-    v
-}
-
 /// `a` in ascending order (insertion sort, runs while the program is built).
 const fn sorted<const N: usize>(mut a: [u64; N]) -> [u64; N] {
     let mut i = 1;
@@ -113,7 +102,7 @@ static INITIAL_PREFIXES: [u64; PREFIX_COUNT] = {
     while i < INITIALS.len() {
         let mut n = 1;
         while n <= INITIALS[i].len() {
-            a[at] = pack_n(INITIALS[i], n);
+            a[at] = pack(INITIALS[i].split_at(n).0);
             at += 1;
             n += 1;
         }
@@ -437,12 +426,12 @@ pub fn check(l: &[Letter], tone: Tone) -> Check {
             return Check::Invalid;
         };
         // No final is longer than two letters.
-        let bit = match fk.bytes() {
-            b if b.len() > 2 => return Check::Invalid,
-            b => match FINALS.iter().find(|(name, _)| *name == pack(b)) {
-                Some((_, bit)) => *bit,
-                None => return Check::Invalid,
-            },
+        if fk.len > 2 {
+            return Check::Invalid;
+        }
+        let name = pack(fk.bytes());
+        let Some(&(_, bit)) = FINALS.iter().find(|&&(n, _)| n == name) else {
+            return Check::Invalid;
         };
         final_stop = bit & STOPS != 0;
         if nucleus.finals & bit == 0 {

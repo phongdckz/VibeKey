@@ -116,14 +116,7 @@ impl MacroFile {
 
     /// Remove the `n`-th macro.
     pub fn remove(&mut self, n: usize) -> bool {
-        let at = self
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| matches!(l, Line::Entry { .. }))
-            .nth(n)
-            .map(|(i, _)| i);
-        match at {
+        match self.line_of(n) {
             Some(i) => {
                 self.lines.remove(i);
                 true
@@ -132,16 +125,15 @@ impl MacroFile {
         }
     }
 
+    /// Index in `lines` of the `n`-th macro.
+    fn line_of(&self, n: usize) -> Option<usize> {
+        self.lines.iter().enumerate().filter(|(_, l)| matches!(l, Line::Entry { .. })).nth(n).map(|(i, _)| i)
+    }
+
     fn set_text(&mut self, n: usize, new_text: &str) {
-        let mut seen = 0;
-        for l in &mut self.lines {
-            if let Line::Entry { text, .. } = l {
-                if seen == n {
-                    *text = new_text.to_string();
-                    return;
-                }
-                seen += 1;
-            }
+        let line = self.line_of(n).and_then(|i| self.lines.get_mut(i));
+        if let Some(Line::Entry { text, .. }) = line {
+            *text = new_text.to_string();
         }
     }
 }

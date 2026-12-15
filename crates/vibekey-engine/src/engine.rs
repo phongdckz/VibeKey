@@ -49,31 +49,6 @@ pub struct Engine {
 const REPAIR_MAX_KEYS: usize = 16;
 const REPAIR_MAX_DROPS: usize = 3;
 
-/// True when typing `keys` without the entries at `drop` into a fresh word
-/// shows exactly `want`. `drop` is in descending order, so its last entry is
-/// the first key that differs: the trial starts from `snaps[that index]`
-/// (the word after the keys before it) and types only the rest. Nothing is
-/// sent anywhere, so the word is only rendered once, at the end.
-fn replays_to(
-    snaps: &[Word],
-    trial: &mut Word,
-    text: &mut String,
-    cfg: &Config,
-    keys: &[char],
-    drop: &[usize],
-    want: &str,
-) -> bool {
-    let first = drop[drop.len() - 1];
-    trial.copy_from(&snaps[first]);
-    for (i, &c) in keys.iter().enumerate().skip(first) {
-        if !drop.contains(&i) {
-            trial.replay(c, cfg);
-        }
-    }
-    trial.render_into(text, cfg);
-    text == want
-}
-
 /// (characters to delete, byte offset in `new` where typing starts)
 fn diff(old: &str, new: &str) -> (usize, usize) {
     let mut common_bytes = 0;
@@ -159,6 +134,12 @@ impl Engine {
             std::mem::swap(&mut self.shown, &mut self.scratch);
             return Action::Pass;
         }
+        self.show_scratch()
+    }
+
+    /// Make `scratch` the text on screen: swap it into `shown` and return the
+    /// edit that turns the old text into it.
+    fn show_scratch(&mut self) -> Action<'_> {
         let (backspaces, at) = diff(&self.shown, &self.scratch);
         std::mem::swap(&mut self.shown, &mut self.scratch);
         Action::Replace {
@@ -179,8 +160,17 @@ impl Engine {
             return;
         }
         let mut keys = std::mem::take(&mut self.word.raw);
-        // The word after each prefix of the keys (the last key is never the
-        // start of a trial, so `n` states cover them all).
+        self.snapshot_prefixes(&keys);
+        if self.drop_lost_keys(&mut keys) {
+            self.word.edited = false;
+        }
+        self.word.raw = keys;
+    }
+
+    /// Fill `snaps` with the word after each prefix of `keys` (the last key is
+    /// never the start of a trial, so `keys.len()` states cover them all).
+    fn snapshot_prefixes(&mut self, keys: &[char]) {
+        let n = keys.len();
         while self.snaps.len() < n {
             self.snaps.push(Word::default());
         }
@@ -190,62 +180,71 @@ impl Engine {
             rest[0].copy_from(&done[k - 1]);
             rest[0].replay(keys[k - 1], &self.cfg);
         }
-        let mut found: Option<([usize; REPAIR_MAX_DROPS], usize)> = None;
-        let mut try_drop = |drop: &[usize]| {
-            let fits = replays_to(
-                &self.snaps,
-                &mut self.trial,
-                &mut self.trial_text,
-                &self.cfg,
-                &keys,
-                drop,
-                &self.scratch,
-            );
-            if fits {
-                let mut at = [0; REPAIR_MAX_DROPS];
-                at[..drop.len()].copy_from_slice(drop);
-                found = Some((at, drop.len()));
+    }
+
+    /// Remove the fewest keys, latest first, whose removal makes `keys` type
+    /// what `scratch` shows. Returns `false`, leaving `keys` alone, if no set
+    /// of up to `REPAIR_MAX_DROPS` keys fits.
+    fn drop_lost_keys(&mut self, keys: &mut Vec<char>) -> bool {
+        let n = keys.len();
+        for a in (0..n).rev() {
+            if self.try_drop(keys, &[a]) {
+                return true;
             }
-            fits
-        };
-        'search: {
-            for a in (0..n).rev() {
-                if try_drop(&[a]) {
-                    break 'search;
+        }
+        if REPAIR_MAX_DROPS < 2 {
+            return false;
+        }
+        for a in (1..n).rev() {
+            for b in (0..a).rev() {
+                if self.try_drop(keys, &[a, b]) {
+                    return true;
                 }
             }
-            if REPAIR_MAX_DROPS < 2 {
-                break 'search;
-            }
-            for a in (1..n).rev() {
-                for b in (0..a).rev() {
-                    if try_drop(&[a, b]) {
-                        break 'search;
-                    }
-                }
-            }
-            if REPAIR_MAX_DROPS < 3 {
-                break 'search;
-            }
-            for a in (2..n).rev() {
-                for b in (1..a).rev() {
-                    for c in (0..b).rev() {
-                        if try_drop(&[a, b, c]) {
-                            break 'search;
-                        }
+        }
+        if REPAIR_MAX_DROPS < 3 {
+            return false;
+        }
+        for a in (2..n).rev() {
+            for b in (1..a).rev() {
+                for c in (0..b).rev() {
+                    if self.try_drop(keys, &[a, b, c]) {
+                        return true;
                     }
                 }
             }
         }
-        if let Some((at, len)) = found {
-            let mut i = 0;
-            keys.retain(|_| {
-                i += 1;
-                !at[..len].contains(&(i - 1))
-            });
-            self.word.edited = false;
+        false
+    }
+
+    /// Remove the keys at `drop` (descending) if typing the rest shows `scratch`.
+    fn try_drop(&mut self, keys: &mut Vec<char>, drop: &[usize]) -> bool {
+        if !self.replays_to(keys, drop) {
+            return false;
         }
-        self.word.raw = keys;
+        // Descending order: each removal leaves the later indices valid.
+        for &i in drop {
+            keys.remove(i);
+        }
+        true
+    }
+
+    /// True when typing `keys` without the entries at `drop` into a fresh word
+    /// shows exactly `scratch`. `drop` is in descending order, so its last
+    /// entry is the first key that differs: the trial starts from
+    /// `snaps[that index]` (the word after the keys before it) and types only
+    /// the rest. Nothing is sent anywhere, so the word is only rendered once,
+    /// at the end.
+    fn replays_to(&mut self, keys: &[char], drop: &[usize]) -> bool {
+        let first = drop[drop.len() - 1];
+        self.trial.copy_from(&self.snaps[first]);
+        for (i, &c) in keys.iter().enumerate().skip(first) {
+            if !drop.contains(&i) {
+                self.trial.replay(c, &self.cfg);
+            }
+        }
+        self.trial.render_into(&mut self.trial_text, &self.cfg);
+        self.trial_text == self.scratch
     }
 
     /// The keys to put back when a non-Vietnamese word ends: everything typed,
@@ -281,49 +280,25 @@ impl Engine {
             self.reset();
         }
         if !self.word.feed(c, vietnamese_keys, &self.cfg) {
-            return self.word_break(c);
+            return self.word_break();
         }
 
         self.word.render_into(&mut self.scratch, &self.cfg);
-        let (backspaces, at) = diff(&self.shown, &self.scratch);
+        // The plain key is enough when the word only grew by the key itself.
         let mut buf = [0u8; 4];
         let typed: &str = c.encode_utf8(&mut buf);
-        let pass = backspaces == 0 && &self.scratch[at..] == typed;
-        std::mem::swap(&mut self.shown, &mut self.scratch);
-        if pass {
-            Action::Pass
-        } else {
-            Action::Replace {
-                backspaces,
-                text: &self.shown[at..],
-                resend: false,
-            }
+        if self.scratch.strip_prefix(self.shown.as_str()) == Some(typed) {
+            std::mem::swap(&mut self.shown, &mut self.scratch);
+            return Action::Pass;
         }
+        self.show_scratch()
     }
 
     /// A character that ends the word: expand a macro, restore the typed keys
     /// of a non-Vietnamese word, or just start over.
-    fn word_break(&mut self, _c: char) -> Action<'_> {
+    fn word_break(&mut self) -> Action<'_> {
+        let replacement = self.replacement();
         let backspaces = self.shown.chars().count();
-        let mut replacement: Option<String> = None;
-
-        if !self.word.is_empty() {
-            if self.cfg.macros_enabled {
-                replacement = self.macros.expand(&self.shown, self.cfg.macro_auto_case);
-            }
-            if replacement.is_none()
-                && self.cfg.auto_restore
-                && !self.word.edited
-                && self.word.has_marks()
-                && (self.word.foreign || self.word.validity() != Check::Valid)
-            {
-                let raw = self.restore_keys();
-                if raw != self.shown {
-                    replacement = Some(raw);
-                }
-            }
-        }
-
         self.reset();
         match replacement {
             Some(text) => {
@@ -336,5 +311,27 @@ impl Engine {
             }
             None => Action::Pass,
         }
+    }
+
+    /// The text that takes the place of the ending word: a macro expansion,
+    /// or the typed keys of a word that is not Vietnamese. `None` keeps it.
+    fn replacement(&mut self) -> Option<String> {
+        if self.word.is_empty() {
+            return None;
+        }
+        if self.cfg.macros_enabled {
+            if let Some(text) = self.macros.expand(&self.shown, self.cfg.macro_auto_case) {
+                return Some(text);
+            }
+        }
+        let restore = self.cfg.auto_restore
+            && !self.word.edited
+            && self.word.has_marks()
+            && (self.word.foreign || self.word.validity() != Check::Valid);
+        if !restore {
+            return None;
+        }
+        let raw = self.restore_keys();
+        (raw != self.shown).then_some(raw)
     }
 }

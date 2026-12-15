@@ -19,6 +19,7 @@ use crate::config::{MAX_FILE_BYTES, write_atomic};
 use crate::i18n::{MacroStrings, Strings};
 use crate::macro_file::{MacroFile, Saved, UpsertError};
 use crate::ui::{self, Theme};
+use crate::util::wide;
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -64,10 +65,6 @@ const BTN_H: f32 = 32.0;
 const EDIT_H: f32 = 28.0;
 const LABEL_H: f32 = 18.0;
 const STATUS_H: f32 = 20.0;
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// 0xAARRGGBB to a GDI COLORREF (0x00BBGGRR).
 fn colorref(c: u32) -> u32 {
@@ -132,8 +129,25 @@ struct Editor {
     last_focus: Cell<HWND>,
 }
 
-fn macros_modified() -> Option<SystemTime> {
-    std::fs::metadata(&app().paths.macros).and_then(|m| m.modified()).ok()
+impl Editor {
+    fn new(strs: &'static Strings, macros_text: &str) -> Editor {
+        Editor {
+            hwnd: Cell::new(null_mut()),
+            strs,
+            theme: Cell::new(Theme::new(ui::system_is_dark())),
+            c: Cell::new(Controls::none()),
+            file: RefCell::new(MacroFile::parse(macros_text)),
+            stamp: Cell::new(app().macros_modified()),
+            dirty: Cell::new(false),
+            msg: RefCell::new(None),
+            quiet: Cell::new(false),
+            is_update: Cell::new(false),
+            font: Cell::new(null_mut()),
+            bg_brush: Cell::new(null_mut()),
+            edit_brush: Cell::new(null_mut()),
+            last_focus: Cell::new(null_mut()),
+        }
+    }
 }
 
 fn window_title(strs: &Strings, dirty: bool) -> String {
@@ -180,6 +194,25 @@ pub fn show() {
 
         let hinst = GetModuleHandleW(null());
         let class = wide(CLASS);
+        register_class(hinst, &class);
+
+        let ed = Box::new(Editor::new(strs, &text));
+        let title = wide(&window_title(strs, false));
+        let ptr = Box::into_raw(ed);
+        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 400, null_mut(), null_mut(), hinst, ptr as *const _);
+        if hwnd.is_null() {
+            drop(Box::from_raw(ptr));
+            return;
+        }
+        WINDOW.store(hwnd as isize, Ordering::Relaxed);
+        fit_window(&*ptr, true);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+unsafe fn register_class(hinst: HINSTANCE, class: &[u16]) {
+    unsafe {
         // MAKEINTRESOURCE(1): the application icon from vibekey.rc, not a pointer.
         #[allow(clippy::manual_dangling_ptr)]
         let icon = LoadIconW(hinst, 1 as *const u16);
@@ -198,34 +231,6 @@ pub fn show() {
             hIconSm: icon,
         };
         RegisterClassExW(&wc);
-
-        let ed = Box::new(Editor {
-            hwnd: Cell::new(null_mut()),
-            strs,
-            theme: Cell::new(Theme::new(ui::system_is_dark())),
-            c: Cell::new(Controls::none()),
-            file: RefCell::new(MacroFile::parse(&text)),
-            stamp: Cell::new(macros_modified()),
-            dirty: Cell::new(false),
-            msg: RefCell::new(None),
-            quiet: Cell::new(false),
-            is_update: Cell::new(false),
-            font: Cell::new(null_mut()),
-            bg_brush: Cell::new(null_mut()),
-            edit_brush: Cell::new(null_mut()),
-            last_focus: Cell::new(null_mut()),
-        });
-        let title = wide(&window_title(strs, false));
-        let ptr = Box::into_raw(ed);
-        let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), STYLE, CW_USEDEFAULT, CW_USEDEFAULT, 400, 400, null_mut(), null_mut(), hinst, ptr as *const _);
-        if hwnd.is_null() {
-            drop(Box::from_raw(ptr));
-            return;
-        }
-        WINDOW.store(hwnd as isize, Ordering::Relaxed);
-        fit_window(&*ptr, true);
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
     }
 }
 
@@ -266,8 +271,19 @@ pub fn pre_translate(msg: &MSG) -> bool {
 // Window plumbing
 
 unsafe fn ed_of<'a>(hwnd: HWND) -> Option<&'a Editor> {
-    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Editor;
-    if p.is_null() { None } else { Some(unsafe { &*p }) }
+    unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Editor).as_ref() }
+}
+
+/// Delete a font or brush unless it is null.
+unsafe fn delete_gdi(h: HGDIOBJ) {
+    if !h.is_null() {
+        unsafe { DeleteObject(h) };
+    }
+}
+
+/// Ask a question in a box titled like the (modified) window.
+unsafe fn ask(ed: &Editor, body: &str, flags: u32) -> i32 {
+    unsafe { MessageBoxW(ed.hwnd.get(), wide(body).as_ptr(), wide(&window_title(ed.strs, true)).as_ptr(), flags) }
 }
 
 unsafe fn scale_of(hwnd: HWND) -> f32 {
@@ -303,10 +319,7 @@ unsafe fn apply_font(ed: &Editor) {
         for h in ed.c.get().all() {
             SendMessageW(h, WM_SETFONT, font as usize, 1);
         }
-        let old = ed.font.replace(font);
-        if !old.is_null() {
-            DeleteObject(old);
-        }
+        delete_gdi(ed.font.replace(font));
     }
 }
 
@@ -384,18 +397,23 @@ unsafe fn layout(ed: &Editor, cw: i32, ch: i32, s: f32) {
     }
 }
 
+/// Outer window size for a client area of `w` x `h` logical pixels at `dpi`.
+unsafe fn outer_size(w: f32, h: f32, dpi: u32) -> (i32, i32) {
+    let s = dpi as f32 / 96.0;
+    let mut r = RECT { left: 0, top: 0, right: (w * s) as i32, bottom: (h * s) as i32 };
+    unsafe { AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, dpi) };
+    (r.right - r.left, r.bottom - r.top)
+}
+
 /// Size to the default client area at the window's DPI and centre on screen.
 unsafe fn fit_window(ed: &Editor, center: bool) {
     unsafe {
         let hwnd = ed.hwnd.get();
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let s = dpi as f32 / 96.0;
+        let (outer_w, outer_h) = outer_size(CLIENT_W, CLIENT_H, GetDpiForWindow(hwnd).max(96));
         let mut work: RECT = std::mem::zeroed();
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut _, 0);
-        let mut r = RECT { left: 0, top: 0, right: (CLIENT_W * s) as i32, bottom: (CLIENT_H * s) as i32 };
-        AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, dpi);
-        let w = (r.right - r.left).min(work.right - work.left);
-        let h = (r.bottom - r.top).min(work.bottom - work.top);
+        let w = outer_w.min(work.right - work.left);
+        let h = outer_h.min(work.bottom - work.top);
         if center {
             let x = work.left + ((work.right - work.left) - w) / 2;
             let y = work.top + ((work.bottom - work.top) - h) / 2;
@@ -429,13 +447,8 @@ unsafe fn apply_theme(ed: &Editor) {
         SendMessageW(c.list, LVM_SETTEXTBKCOLOR, 0, colorref(th.card) as isize);
         SendMessageW(c.list, LVM_SETTEXTCOLOR, 0, colorref(th.text) as isize);
 
-        let old_bg = ed.bg_brush.replace(CreateSolidBrush(colorref(th.bg)));
-        let old_edit = ed.edit_brush.replace(CreateSolidBrush(colorref(th.card)));
-        for old in [old_bg, old_edit] {
-            if !old.is_null() {
-                DeleteObject(old);
-            }
-        }
+        delete_gdi(ed.bg_brush.replace(CreateSolidBrush(colorref(th.bg))));
+        delete_gdi(ed.edit_brush.replace(CreateSolidBrush(colorref(th.card))));
         InvalidateRect(hwnd, null(), 1);
     }
 }
@@ -627,7 +640,6 @@ unsafe fn delete_selected(ed: &Editor) {
 unsafe fn save(ed: &Editor) -> bool {
     unsafe {
         let m = &ed.strs.mac;
-        let hwnd = ed.hwnd.get();
         let text = ed.file.borrow().to_text();
         // The program refuses a larger file on the next load, which would
         // switch every macro off.
@@ -636,22 +648,34 @@ unsafe fn save(ed: &Editor) -> bool {
             return false;
         }
         let path = &app().paths.macros;
-        if macros_modified() != ed.stamp.get() {
-            let answer = MessageBoxW(hwnd, wide(m.ask_overwrite).as_ptr(), wide(&window_title(ed.strs, true)).as_ptr(), MB_YESNO | MB_ICONWARNING);
-            if answer != IDYES {
-                return false;
-            }
+        if app().macros_modified() != ed.stamp.get() && ask(ed, m.ask_overwrite, MB_YESNO | MB_ICONWARNING) != IDYES {
+            return false;
         }
         if write_atomic(path, &text).is_err() {
             set_msg(ed, Some((m.err_save.to_string(), true)));
             return false;
         }
-        ed.stamp.set(macros_modified());
+        ed.stamp.set(app().macros_modified());
         set_dirty(ed, false);
         set_msg(ed, Some((m.saved.to_string(), false)));
         // Apply now instead of at the next timer tick.
         app().refresh_macros_if_changed();
         true
+    }
+}
+
+/// Offer to save unsaved changes. Returns false when the user cancelled or
+/// the save did not happen, so the window must stay open.
+unsafe fn confirm_close(ed: &Editor) -> bool {
+    unsafe {
+        if !ed.dirty.get() {
+            return true;
+        }
+        match ask(ed, ed.strs.mac.ask_save, MB_YESNOCANCEL | MB_ICONQUESTION) {
+            IDYES => save(ed),
+            IDNO => true,
+            _ => false,
+        }
     }
 }
 
@@ -677,6 +701,44 @@ unsafe fn on_command(ed: &Editor, id: usize, code: u32) {
     }
 }
 
+/// Virtual list view: write the text of one cell into the buffer the list gave us.
+unsafe fn fill_cell(ed: &Editor, info: &mut NMLVDISPINFOW) {
+    unsafe {
+        if info.item.mask & LVIF_TEXT == 0 || info.item.iItem < 0 || info.item.pszText.is_null() || info.item.cchTextMax <= 0 {
+            return;
+        }
+        let file = ed.file.borrow();
+        let Some((key, text)) = file.entry(info.item.iItem as usize) else { return };
+        let value = if info.item.iSubItem == 0 { key } else { text };
+        let out = std::slice::from_raw_parts_mut(info.item.pszText, info.item.cchTextMax as usize);
+        let mut n = 0;
+        for unit in value.encode_utf16().take(out.len() - 1) {
+            out[n] = unit;
+            n += 1;
+        }
+        out[n] = 0;
+    }
+}
+
+/// The user picked another row: load it into the edit boxes.
+unsafe fn on_selection_changed(ed: &Editor, nm: &NMLISTVIEW) {
+    unsafe {
+        let changed = nm.uChanged & LVIF_STATE != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_SELECTED != 0;
+        if !changed || ed.quiet.get() {
+            return;
+        }
+        let row = selected(ed);
+        EnableWindow(ed.c.get().delete, row.is_some() as i32);
+        if let Some(i) = row {
+            let entry = ed.file.borrow().entry(i).map(|(k, t)| (k.to_string(), t.to_string()));
+            if let Some((k, t)) = entry {
+                set_fields(ed, &k, &t);
+                set_msg(ed, None);
+            }
+        }
+    }
+}
+
 unsafe fn on_notify(ed: &Editor, lp: LPARAM) {
     unsafe {
         let hdr = &*(lp as *const NMHDR);
@@ -684,38 +746,8 @@ unsafe fn on_notify(ed: &Editor, lp: LPARAM) {
             return;
         }
         match hdr.code {
-            LVN_GETDISPINFOW => {
-                let info = &mut *(lp as *mut NMLVDISPINFOW);
-                if info.item.mask & LVIF_TEXT == 0 || info.item.iItem < 0 || info.item.pszText.is_null() || info.item.cchTextMax <= 0 {
-                    return;
-                }
-                let file = ed.file.borrow();
-                let Some((key, text)) = file.entry(info.item.iItem as usize) else { return };
-                let value = if info.item.iSubItem == 0 { key } else { text };
-                let out = std::slice::from_raw_parts_mut(info.item.pszText, info.item.cchTextMax as usize);
-                let mut n = 0;
-                for unit in value.encode_utf16().take(out.len() - 1) {
-                    out[n] = unit;
-                    n += 1;
-                }
-                out[n] = 0;
-            }
-            LVN_ITEMCHANGED => {
-                let nm = &*(lp as *const NMLISTVIEW);
-                let changed = nm.uChanged & LVIF_STATE != 0 && (nm.uNewState ^ nm.uOldState) & LVIS_SELECTED != 0;
-                if !changed || ed.quiet.get() {
-                    return;
-                }
-                let row = selected(ed);
-                EnableWindow(ed.c.get().delete, row.is_some() as i32);
-                if let Some(i) = row {
-                    let entry = ed.file.borrow().entry(i).map(|(k, t)| (k.to_string(), t.to_string()));
-                    if let Some((k, t)) = entry {
-                        set_fields(ed, &k, &t);
-                        set_msg(ed, None);
-                    }
-                }
-            }
+            LVN_GETDISPINFOW => fill_cell(ed, &mut *(lp as *mut NMLVDISPINFOW)),
+            LVN_ITEMCHANGED => on_selection_changed(ed, &*(lp as *const NMLISTVIEW)),
             LVN_KEYDOWN => {
                 let nm = &*(lp as *const NMLVKEYDOWN);
                 let vk = nm.wVKey;
@@ -765,12 +797,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 0
             }
             WM_GETMINMAXINFO => {
-                let s = scale_of(hwnd);
-                let dpi = GetDpiForWindow(hwnd).max(96);
-                let mut r = RECT { left: 0, top: 0, right: (MIN_W * s) as i32, bottom: (MIN_H * s) as i32 };
-                AdjustWindowRectExForDpi(&mut r, STYLE, 0, 0, dpi);
-                let mmi = &mut *(lp as *mut MINMAXINFO);
-                mmi.ptMinTrackSize = POINT { x: r.right - r.left, y: r.bottom - r.top };
+                let (x, y) = outer_size(MIN_W, MIN_H, GetDpiForWindow(hwnd).max(96));
+                (*(lp as *mut MINMAXINFO)).ptMinTrackSize = POINT { x, y };
                 0
             }
             WM_CTLCOLOREDIT => {
@@ -824,20 +852,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 0
             }
             WM_CLOSE => {
-                if ed.dirty.get() {
-                    let m = &ed.strs.mac;
-                    match MessageBoxW(hwnd, wide(m.ask_save).as_ptr(), wide(&window_title(ed.strs, true)).as_ptr(), MB_YESNOCANCEL | MB_ICONQUESTION) {
-                        IDYES => {
-                            if !save(ed) {
-                                return 0;
-                            }
-                        }
-                        IDNO => {}
-                        _ => return 0,
-                    }
+                if confirm_close(ed) {
+                    // The window state is freed while this runs; touch nothing after.
+                    DestroyWindow(hwnd);
                 }
-                // The window state is freed while this runs; touch nothing after.
-                DestroyWindow(hwnd);
                 0
             }
             WM_DESTROY => {
@@ -850,9 +868,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if !p.is_null() {
                     let ed = Box::from_raw(p);
                     for h in [ed.font.get(), ed.bg_brush.get(), ed.edit_brush.get()] {
-                        if !h.is_null() {
-                            DeleteObject(h);
-                        }
+                        delete_gdi(h);
                     }
                     drop(ed);
                 }

@@ -10,6 +10,7 @@ use crate::app::app;
 use crate::config::{dir_is_writable, write_atomic};
 use crate::shell;
 use crate::update::{self, Manifest, Marker, MarkerState, UpdateError, UpdateState, Version};
+use crate::util::wide;
 use std::ffi::c_void;
 use std::path::Path;
 use std::process::Child;
@@ -17,10 +18,6 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Networking::WinHttp::*;
 use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 // ---------------------------------------------------------------------------
 // SHA-256
@@ -85,6 +82,56 @@ fn rewrite(url: &str) -> String {
     url.to_string()
 }
 
+/// Set a numeric WinHTTP option. False when WinHTTP refuses it.
+fn set_option(h: &Handle, option: u32, value: u32) -> bool {
+    unsafe { WinHttpSetOption(h.0, option, &value as *const u32 as *const c_void, 4) != 0 }
+}
+
+/// A WinHTTP session with the updater's timeouts, TLS versions and redirect policy.
+fn open_session() -> Option<Handle> {
+    let agent = wide(&format!("VibeKey/{}", env!("CARGO_PKG_VERSION")));
+    let session = Handle(unsafe { WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0) }).ok()?;
+    unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 20_000, 20_000) };
+
+    // TLS 1.2 and 1.3 together; some Windows 10 builds reject 1.3, so retry with 1.2 alone.
+    let both = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
+    if !set_option(&session, WINHTTP_OPTION_SECURE_PROTOCOLS, both) {
+        set_option(&session, WINHTTP_OPTION_SECURE_PROTOCOLS, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2);
+    }
+    // Never follow a redirect from https to http (this is also the default).
+    set_option(&session, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP);
+    Some(session)
+}
+
+/// A numeric response header (`WINHTTP_QUERY_*`), or `None` when it is absent.
+fn query_number(req: &Handle, level: u32) -> Option<u32> {
+    let mut v: u32 = 0;
+    let mut len: u32 = 4;
+    let ok = unsafe {
+        WinHttpQueryHeaders(req.0, level | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), &mut v as *mut u32 as *mut c_void, &mut len, std::ptr::null_mut())
+    };
+    if ok != 0 { Some(v) } else { None }
+}
+
+/// Read the whole response body, failing as soon as it grows past `max_bytes`.
+fn read_body(req: &Handle, max_bytes: usize) -> Result<Vec<u8>, UpdateError> {
+    let mut body: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let mut got: u32 = 0;
+        if unsafe { WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) } == 0 {
+            return Err(UpdateError::Network);
+        }
+        if got == 0 {
+            return Ok(body);
+        }
+        if body.len() + got as usize > max_bytes {
+            return Err(UpdateError::Invalid);
+        }
+        body.extend_from_slice(&buf[..got as usize]);
+    }
+}
+
 /// GET `url` and return the body, which must be at most `max_bytes` long.
 pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, UpdateError> {
     let url = rewrite(url);
@@ -92,67 +139,26 @@ pub fn http_get(url: &str, max_bytes: usize) -> Result<Vec<u8>, UpdateError> {
     if !secure && !cfg!(debug_assertions) {
         return Err(UpdateError::Invalid);
     }
-    unsafe {
-        let agent = wide(&format!("VibeKey/{}", env!("CARGO_PKG_VERSION")));
-        let session = Handle(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, std::ptr::null(), std::ptr::null(), 0))
-            .ok()
-            .ok_or(UpdateError::Network)?;
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 20_000, 20_000);
-
-        // TLS 1.2 and 1.3 together; some Windows 10 builds reject 1.3, so retry with 1.2 alone.
-        let both: u32 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
-        if WinHttpSetOption(session.0, WINHTTP_OPTION_SECURE_PROTOCOLS, &both as *const u32 as *const c_void, 4) == 0 {
-            let only12: u32 = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
-            WinHttpSetOption(session.0, WINHTTP_OPTION_SECURE_PROTOCOLS, &only12 as *const u32 as *const c_void, 4);
-        }
-        // Never follow a redirect from https to http (this is also the default).
-        let policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        WinHttpSetOption(session.0, WINHTTP_OPTION_REDIRECT_POLICY, &policy as *const u32 as *const c_void, 4);
-
-        let host_w = wide(host);
-        let conn = Handle(WinHttpConnect(session.0, host_w.as_ptr(), port, 0)).ok().ok_or(UpdateError::Network)?;
-        let (verb, path_w) = (wide("GET"), wide(path));
-        let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-        let req = Handle(WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags))
-            .ok()
-            .ok_or(UpdateError::Network)?;
-        if WinHttpSendRequest(req.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 {
-            return Err(UpdateError::Network);
-        }
-        if WinHttpReceiveResponse(req.0, std::ptr::null_mut()) == 0 {
-            return Err(UpdateError::Network);
-        }
-
-        let number = |level: u32| -> Option<u32> {
-            let mut v: u32 = 0;
-            let mut len: u32 = 4;
-            let ok = WinHttpQueryHeaders(req.0, level | WINHTTP_QUERY_FLAG_NUMBER, std::ptr::null(), &mut v as *mut u32 as *mut c_void, &mut len, std::ptr::null_mut());
-            if ok != 0 { Some(v) } else { None }
-        };
-        if number(WINHTTP_QUERY_STATUS_CODE) != Some(200) {
-            return Err(UpdateError::Network);
-        }
-        if number(WINHTTP_QUERY_CONTENT_LENGTH).is_some_and(|n| n as usize > max_bytes) {
-            return Err(UpdateError::Invalid);
-        }
-
-        let mut body: Vec<u8> = Vec::new();
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            let mut got: u32 = 0;
-            if WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut got) == 0 {
-                return Err(UpdateError::Network);
-            }
-            if got == 0 {
-                break;
-            }
-            if body.len() + got as usize > max_bytes {
-                return Err(UpdateError::Invalid);
-            }
-            body.extend_from_slice(&buf[..got as usize]);
-        }
-        Ok(body)
+    let session = open_session().ok_or(UpdateError::Network)?;
+    let host_w = wide(host);
+    let conn = Handle(unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) }).ok().ok_or(UpdateError::Network)?;
+    let (verb, path_w) = (wide("GET"), wide(path));
+    let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
+    let req = unsafe { WinHttpOpenRequest(conn.0, verb.as_ptr(), path_w.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), flags) };
+    let req = Handle(req).ok().ok_or(UpdateError::Network)?;
+    let sent = unsafe {
+        WinHttpSendRequest(req.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) != 0 && WinHttpReceiveResponse(req.0, std::ptr::null_mut()) != 0
+    };
+    if !sent {
+        return Err(UpdateError::Network);
     }
+    if query_number(&req, WINHTTP_QUERY_STATUS_CODE) != Some(200) {
+        return Err(UpdateError::Network);
+    }
+    if query_number(&req, WINHTTP_QUERY_CONTENT_LENGTH).is_some_and(|n| n as usize > max_bytes) {
+        return Err(UpdateError::Invalid);
+    }
+    read_body(&req, max_bytes)
 }
 
 // ---------------------------------------------------------------------------
@@ -183,53 +189,56 @@ fn check_once() -> Result<Option<Manifest>, UpdateError> {
     Ok(if update::is_newer(m.version, Version::current()) { Some(m) } else { None })
 }
 
+/// Claim the single update slot and show `busy`. False when a worker already
+/// runs, or when an update is already installed and waits for a restart (then
+/// no other is offered or fetched).
+fn begin(busy: UpdateState) -> bool {
+    let a = app();
+    if a.watch_restart() || !a.try_begin_update() {
+        return false;
+    }
+    a.set_update_state(busy);
+    post_to_shell(false);
+    true
+}
+
+/// Run `work` on its own thread and report its result. A thread that cannot
+/// start counts as a network failure, so the slot is always released.
+fn run(name: &str, install: bool, work: Box<dyn FnOnce() -> UpdateState + Send>) {
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || finish(work(), install));
+    if spawned.is_err() {
+        finish(UpdateState::Failed(UpdateError::Network), install);
+    }
+}
+
 /// Look for a newer release on a background thread.
 pub fn spawn_check() {
-    let a = app();
-    // An update is already installed and waits for a restart; do not offer or fetch another.
-    if a.watch_restart() || !a.try_begin_update() {
+    if !begin(UpdateState::Checking) {
         return;
     }
-    a.set_update_state(UpdateState::Checking);
-    post_to_shell(false);
-    let spawned = std::thread::Builder::new().name("vibekey-update-check".into()).spawn(|| {
-        let state = match check_once() {
-            Ok(Some(m)) => match app().rolled_back() {
-                // A version that just failed to start is not offered again in this run.
-                Some(v) if v == m.version => UpdateState::RolledBack(v),
-                _ => UpdateState::Available(m),
-            },
-            Ok(None) => UpdateState::UpToDate,
-            Err(e) => UpdateState::Failed(e),
-        };
-        finish(state, false);
-    });
-    if spawned.is_err() {
-        finish(UpdateState::Failed(UpdateError::Network), false);
-    }
+    run("vibekey-update-check", false, Box::new(|| match check_once() {
+        Ok(Some(m)) => match app().rolled_back() {
+            // A version that just failed to start is not offered again in this run.
+            Some(v) if v == m.version => UpdateState::RolledBack(v),
+            _ => UpdateState::Available(m),
+        },
+        Ok(None) => UpdateState::UpToDate,
+        Err(e) => UpdateState::Failed(e),
+    }));
 }
 
 /// Download, verify and swap in the release described by `m`, on a background thread.
 pub fn spawn_install(m: Manifest) {
-    let a = app();
-    if a.watch_restart() || !a.try_begin_update() {
+    if !begin(UpdateState::Downloading) {
         return;
     }
-    a.set_update_state(UpdateState::Downloading);
-    post_to_shell(false);
-    let spawned = std::thread::Builder::new().name("vibekey-update-install".into()).spawn(move || {
-        let state = match install(&m) {
-            Ok(()) => {
-                app().set_watch_restart(true);
-                UpdateState::ReadyToRestart(m.version)
-            }
-            Err(e) => UpdateState::Failed(e),
-        };
-        finish(state, true);
-    });
-    if spawned.is_err() {
-        finish(UpdateState::Failed(UpdateError::Network), true);
-    }
+    run("vibekey-update-install", true, Box::new(move || match install(&m) {
+        Ok(()) => {
+            app().set_watch_restart(true);
+            UpdateState::ReadyToRestart(m.version)
+        }
+        Err(e) => UpdateState::Failed(e),
+    }));
 }
 
 fn install(m: &Manifest) -> Result<(), UpdateError> {
@@ -283,7 +292,7 @@ pub enum Watch {
 /// is never touched; only one that has already exited without a window is
 /// rolled back.
 pub fn watch_new_instance(child: &mut Child, exe: &Path, marker: &Path, version: Version, timeout: Duration) -> Watch {
-    let class = wide("VibeKeyShell");
+    let class = wide(shell::CLASS);
     let window_up = || unsafe { !FindWindowW(class.as_ptr(), std::ptr::null()).is_null() };
     let t0 = Instant::now();
     loop {

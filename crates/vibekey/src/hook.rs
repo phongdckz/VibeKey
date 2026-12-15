@@ -13,9 +13,10 @@
 use crate::config::{Hotkey, Settings};
 use crate::state::ModeMemory;
 use crate::trace::trace;
+use crate::util::lock;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vibekey_engine::{Action, Engine, MacroTable};
 use windows_sys::Win32::Foundation::*;
@@ -50,10 +51,6 @@ pub fn set_vietnamese(on: bool) {
     VIETNAMESE.store(on, Ordering::Relaxed);
     notify_ui();
     post_thread(WM_HOOK_MODE);
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn notify_ui() {
@@ -296,26 +293,22 @@ fn apply_shared(st: &mut State, shared: &Arc<Mutex<Shared>>) {
     st.update_focus(unsafe { GetForegroundWindow() });
 }
 
+/// Run `f` on the hook state. Returns `None`, and does nothing, when there is
+/// no state or it is already borrowed (a callback that came in while it was in use).
+fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    STATE.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
 fn reset_engine() {
-    STATE.with(|s| {
-        if let Ok(mut b) = s.try_borrow_mut() {
-            if let Some(st) = b.as_mut() {
-                st.engine.reset();
-                st.combo = false;
-            }
-        }
+    with_state(|st| {
+        st.engine.reset();
+        st.combo = false;
     });
 }
 
 /// Work out whether we can type into, and should act on, the focused window.
 fn refresh_focus() {
-    STATE.with(|s| {
-        if let Ok(mut b) = s.try_borrow_mut() {
-            if let Some(st) = b.as_mut() {
-                st.update_focus(unsafe { GetForegroundWindow() });
-            }
-        }
-    });
+    with_state(|st| st.update_focus(unsafe { GetForegroundWindow() }));
 }
 
 impl State {
@@ -499,11 +492,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
 unsafe extern "system" fn keyboard_proc(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = unsafe { &*(lp as *const KBDLLHOOKSTRUCT) };
-        let swallow = STATE.with(|s| match s.try_borrow_mut() {
-            Ok(mut b) => b.as_mut().is_some_and(|st| st.on_key(wp as u32, info)),
-            Err(_) => false,
-        });
-        if swallow {
+        if with_state(|st| st.on_key(wp as u32, info)).unwrap_or(false) {
             return 1;
         }
     }
@@ -586,18 +575,15 @@ impl State {
         let ctrl = is_down(VK_CONTROL);
         let alt = is_down(VK_MENU);
         let win = is_down(VK_LWIN) || is_down(VK_RWIN);
-        match self.hotkey {
-            Hotkey::AltZ if alt && !ctrl && vk == b'Z' as u32 => {
-                self.swallowed[vk as usize] = true;
-                self.toggle();
-                return true;
-            }
-            Hotkey::CtrlSpace if ctrl && !alt && vk == VK_SPACE as u32 => {
-                self.swallowed[vk as usize] = true;
-                self.toggle();
-                return true;
-            }
-            _ => {}
+        let hotkey = match self.hotkey {
+            Hotkey::AltZ => alt && !ctrl && vk == b'Z' as u32,
+            Hotkey::CtrlSpace => ctrl && !alt && vk == VK_SPACE as u32,
+            _ => false,
+        };
+        if hotkey {
+            self.swallowed[vk as usize] = true;
+            self.toggle();
+            return true;
         }
 
         if !VIETNAMESE.load(Ordering::Relaxed) || !self.can_inject || self.excluded_now {
@@ -619,35 +605,28 @@ impl State {
 
         // `send` takes the pieces it needs instead of `&mut self`, so the text
         // can stay borrowed from the engine and no copy of it is made.
-        if vk == VK_BACK as u32 {
-            return match self.engine.backspace() {
-                Action::Pass => {
-                    trace!("E backspace -> pass");
-                    false
-                }
-                Action::Replace { backspaces, text, .. } => {
-                    self.swallowed[vk as usize] = true;
-                    send(&mut self.out, self.browser_now, pace, backspaces, text, None);
-                    self.sent();
-                    true
-                }
+        // `c` is the typed character, `None` for Backspace.
+        let (action, c) = if vk == VK_BACK as u32 {
+            (self.engine.backspace(), None)
+        } else {
+            let Some(c) = char_for_key(k) else {
+                self.engine.reset();
+                return false;
             };
-        }
-
-        let Some(c) = char_for_key(k) else {
-            self.engine.reset();
-            return false;
+            let numpad = (VK_NUMPAD0 as u32..=VK_DIVIDE as u32).contains(&vk);
+            (if numpad { self.engine.literal(c) } else { self.engine.key(c) }, Some(c))
         };
-        let numpad = (VK_NUMPAD0 as u32..=VK_DIVIDE as u32).contains(&vk);
-        let action = if numpad { self.engine.literal(c) } else { self.engine.key(c) };
         match action {
             Action::Pass => {
-                trace!("E key={:?} -> pass", c);
+                match c {
+                    None => trace!("E backspace -> pass"),
+                    Some(c) => trace!("E key={:?} -> pass", c),
+                }
                 false
             }
             Action::Replace { backspaces, text, resend } => {
                 self.swallowed[vk as usize] = true;
-                send(&mut self.out, self.browser_now, pace, backspaces, text, resend.then_some(c));
+                send(&mut self.out, self.browser_now, pace, backspaces, text, c.filter(|_| resend));
                 self.sent();
                 true
             }
@@ -703,14 +682,7 @@ struct RealKeys {
 
 impl RealKeys {
     fn now() -> RealKeys {
-        unsafe {
-            let tid = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
-            RealKeys {
-                layout: GetKeyboardLayout(tid),
-                caps: GetKeyState(VK_CAPITAL as i32) & 1 != 0,
-                shift_down: is_down(VK_SHIFT),
-            }
-        }
+        RealKeys { layout: foreground_layout(), caps: caps_lock_on(), shift_down: is_down(VK_SHIFT) }
     }
 
     /// (virtual key, wrap it in Shift) for `c`, or `None` when it must be sent
@@ -743,12 +715,11 @@ impl RealKeys {
     fn push(&self, out: &mut Outbox, vk: u16, shift: bool) {
         let scan = scan_code(vk);
         if shift {
-            push_vk(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), false);
+            push_key(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), 0);
         }
-        push_vk(&mut out.inputs, vk, scan, false);
-        push_vk(&mut out.inputs, vk, scan, true);
+        tap_vk(&mut out.inputs, vk, scan);
         if shift {
-            push_vk(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), true);
+            push_key(&mut out.inputs, VK_LSHIFT, scan_code(VK_LSHIFT), KEYEVENTF_KEYUP);
         }
     }
 }
@@ -765,8 +736,7 @@ fn type_char(out: &mut Outbox, keys: Option<&RealKeys>, c: char) {
     out.step();
     let mut b = [0u16; 2];
     for u in c.encode_utf16(&mut b) {
-        push_unit(&mut out.inputs, *u, false);
-        push_unit(&mut out.inputs, *u, true);
+        tap_unit(&mut out.inputs, *u);
     }
     out.step();
 }
@@ -782,15 +752,13 @@ fn send(out: &mut Outbox, browser: bool, pace: Option<Duration>, backspaces: usi
     // just appends when there is none); one extra Backspace removes it.
     let eater = browser && backspaces > 0;
     if eater {
-        push_unit(&mut out.inputs, SUGGESTION_EATER, false);
-        push_unit(&mut out.inputs, SUGGESTION_EATER, true);
+        tap_unit(&mut out.inputs, SUGGESTION_EATER);
     }
     let erase = backspaces + eater as usize;
     if erase > 0 {
         let scan = scan_code(VK_BACK);
         for _ in 0..erase {
-            push_vk(&mut out.inputs, VK_BACK, scan, false);
-            push_vk(&mut out.inputs, VK_BACK, scan, true);
+            tap_vk(&mut out.inputs, VK_BACK, scan);
         }
     }
     out.step();
@@ -802,9 +770,7 @@ fn send(out: &mut Outbox, browser: bool, pace: Option<Duration>, backspaces: usi
         match c {
             '\r' | '\n' | '\t' => {
                 let vk = if c == '\t' { VK_TAB } else { VK_RETURN };
-                let scan = scan_code(vk);
-                push_vk(&mut out.inputs, vk, scan, false);
-                push_vk(&mut out.inputs, vk, scan, true);
+                tap_vk(&mut out.inputs, vk, scan_code(vk));
             }
             _ => type_char(out, keys.as_ref(), c),
         }
@@ -855,16 +821,26 @@ fn post_inputs(inputs: &[INPUT]) {
     }
     let sent = unsafe { SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
     if crate::trace::enabled() {
-        let keys: Vec<String> = inputs
-            .iter()
-            .filter(|i| unsafe { i.Anonymous.ki.dwFlags } & KEYEVENTF_KEYUP == 0)
-            .map(|i| unsafe {
-                let ki = i.Anonymous.ki;
-                if ki.dwFlags & KEYEVENTF_UNICODE != 0 { format!("U+{:04X}", ki.wScan) } else { format!("vk{:02X}", ki.wVk) }
-            })
-            .collect();
+        use std::fmt::Write;
+        // The key-down events, separated by spaces.
+        let mut keys = String::new();
+        for i in inputs {
+            // Every event here is a keyboard one (`push_key`).
+            let ki = unsafe { i.Anonymous.ki };
+            if ki.dwFlags & KEYEVENTF_KEYUP != 0 {
+                continue;
+            }
+            if !keys.is_empty() {
+                keys.push(' ');
+            }
+            let _ = if ki.dwFlags & KEYEVENTF_UNICODE != 0 {
+                write!(keys, "U+{:04X}", ki.wScan)
+            } else {
+                write!(keys, "vk{:02X}", ki.wVk)
+            };
+        }
         let err = if (sent as usize) < inputs.len() { unsafe { GetLastError() } } else { 0 };
-        trace!("S post {}/{} accepted keys={} err={}", sent, inputs.len(), keys.join(" "), err);
+        trace!("S post {}/{} accepted keys={} err={}", sent, inputs.len(), keys, err);
     }
 }
 
@@ -872,14 +848,14 @@ fn scan_code(vk: u16) -> u16 {
     unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) as u16 }
 }
 
-fn push_vk(v: &mut Vec<INPUT>, vk: u16, scan: u16, up: bool) {
+fn push_key(v: &mut Vec<INPUT>, vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) {
     v.push(INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: scan,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                dwFlags: flags,
                 time: 0,
                 dwExtraInfo: MAGIC,
             },
@@ -887,52 +863,46 @@ fn push_vk(v: &mut Vec<INPUT>, vk: u16, scan: u16, up: bool) {
     });
 }
 
-fn push_unit(v: &mut Vec<INPUT>, unit: u16, up: bool) {
-    v.push(INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: 0,
-                wScan: unit,
-                dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { 0 },
-                time: 0,
-                dwExtraInfo: MAGIC,
-            },
-        },
-    });
+/// Press and release virtual key `vk`.
+fn tap_vk(v: &mut Vec<INPUT>, vk: u16, scan: u16) {
+    push_key(v, vk, scan, 0);
+    push_key(v, vk, scan, KEYEVENTF_KEYUP);
+}
+
+/// Press and release the UTF-16 code unit `unit` as a Unicode key event.
+fn tap_unit(v: &mut Vec<INPUT>, unit: u16) {
+    push_key(v, 0, unit, KEYEVENTF_UNICODE);
+    push_key(v, 0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
 }
 
 /// The character this key press produces on the focused window's layout.
 /// Uses flag 4 so dead-key state in the target application is not disturbed.
 fn char_for_key(k: &KBDLLHOOKSTRUCT) -> Option<char> {
-    unsafe {
-        let mut state = [0u8; 256];
-        if is_down(VK_SHIFT) {
-            state[VK_SHIFT as usize] = 0x80;
-        }
-        if GetKeyState(VK_CAPITAL as i32) & 1 != 0 {
-            state[VK_CAPITAL as usize] = 1;
-        }
-        let fg = GetForegroundWindow();
-        let tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
-        let layout = GetKeyboardLayout(tid);
-        let mut buf = [0u16; 8];
-        let n = ToUnicodeEx(
-            k.vkCode,
-            k.scanCode,
-            state.as_ptr(),
-            buf.as_mut_ptr(),
-            buf.len() as i32,
-            4,
-            layout,
-        );
-        if n != 1 {
-            return None;
-        }
-        let c = char::from_u32(buf[0] as u32)?;
-        if c.is_control() && !matches!(c, '\r' | '\t') {
-            return None;
-        }
-        Some(c)
+    let mut state = [0u8; 256];
+    if is_down(VK_SHIFT) {
+        state[VK_SHIFT as usize] = 0x80;
     }
+    if caps_lock_on() {
+        state[VK_CAPITAL as usize] = 1;
+    }
+    let layout = foreground_layout();
+    let mut buf = [0u16; 8];
+    let n = unsafe { ToUnicodeEx(k.vkCode, k.scanCode, state.as_ptr(), buf.as_mut_ptr(), buf.len() as i32, 4, layout) };
+    if n != 1 {
+        return None;
+    }
+    let c = char::from_u32(buf[0] as u32)?;
+    if c.is_control() && !matches!(c, '\r' | '\t') {
+        return None;
+    }
+    Some(c)
+}
+
+/// The keyboard layout of the thread that owns the foreground window.
+fn foreground_layout() -> HKL {
+    unsafe { GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut())) }
+}
+
+fn caps_lock_on() -> bool {
+    (unsafe { GetKeyState(VK_CAPITAL as i32) } & 1) != 0
 }

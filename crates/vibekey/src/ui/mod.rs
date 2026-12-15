@@ -23,6 +23,7 @@ pub(crate) use theme::{Theme, apply_frame_theme, strings_for, system_is_dark};
 use crate::config::Settings;
 use crate::gfx::Gfx;
 use crate::i18n::Strings;
+use crate::util::wide;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
@@ -59,10 +60,6 @@ const ABOUT_FOOT_H: f32 = 14.0 + 18.0;
 /// Shown in the About tab. Version, author and license come from `Cargo.toml`.
 const COPYRIGHT_YEAR: &str = "2026";
 const CONTRIBUTOR: &str = "Claude (Anthropic)";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 // ---------------------------------------------------------------------------
 // Model types
@@ -107,6 +104,13 @@ struct Hit {
     h: f32,
     id: Id,
     seg: Option<usize>,
+}
+
+impl Hit {
+    /// A hit rectangle given in logical units, stored in device pixels.
+    fn scaled(s: f32, x: f32, y: f32, w: f32, h: f32, id: Id, seg: Option<usize>) -> Hit {
+        Hit { x: x * s, y: y * s, w: w * s, h: h * s, id, seg }
+    }
 }
 
 struct Ui {

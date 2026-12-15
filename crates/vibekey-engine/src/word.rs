@@ -76,7 +76,7 @@ impl Word {
         } else {
             Op::None
         };
-        let outcome = if op == Op::None || self.foreign {
+        let outcome = if self.foreign {
             Outcome::NotApplicable
         } else {
             match op {
@@ -127,7 +127,7 @@ impl Word {
 
     fn insert(&mut self, l: Letter, cfg: &Config) -> Outcome {
         self.letters.push(l);
-        if cfg.spell_check && self.validity() == Check::Invalid {
+        if !self.acceptable(cfg) {
             self.foreign = true;
         }
         Outcome::Applied
@@ -174,7 +174,7 @@ impl Word {
             }
         }
         self.letters.push(Letter::plain(c));
-        if !c.is_ascii_alphabetic() || (cfg.spell_check && self.validity() == Check::Invalid) {
+        if !c.is_ascii_alphabetic() || !self.acceptable(cfg) {
             self.foreign = true;
         }
     }
@@ -184,8 +184,7 @@ impl Word {
         if self.letters.is_empty() || segment(&self.letters).nuc.is_empty() {
             self.tone = Tone::None;
         }
-        self.foreign = self.letters.iter().any(|l| !l.base.is_ascii_alphabetic())
-            || (cfg.spell_check && self.validity() == Check::Invalid);
+        self.foreign = self.letters.iter().any(|l| !l.base.is_ascii_alphabetic()) || !self.acceptable(cfg);
         self.resync_raw();
     }
 

@@ -5,6 +5,8 @@
 //! program, so it is kept apart from the settings the user edits. Parsing is
 //! forgiving: a damaged or unknown line is skipped and never stops the load.
 
+use std::fmt::Write;
+
 /// Most programs remembered. When full, the one changed longest ago is dropped.
 pub const MAX_APPS: usize = 256;
 const MAX_EXE_LEN: usize = 64;
@@ -64,7 +66,7 @@ impl ModeMemory {
             mode_word(vietnamese)
         );
         for (exe, m) in &self.apps {
-            s.push_str(&format!("app={exe};{}\n", mode_word(*m)));
+            let _ = writeln!(s, "app={exe};{}", mode_word(*m));
         }
         s
     }

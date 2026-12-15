@@ -27,7 +27,8 @@ impl Mark {
     }
 }
 
-/// The five Vietnamese tone marks plus "no mark".
+/// The five Vietnamese tone marks plus "no mark". The order is the column
+/// order of the glyph table (`tone as usize` indexes it).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Tone {
     #[default]

@@ -22,7 +22,7 @@ pub const RELEASE_PAGE: &str = "https://github.com/phongdckz/VibeKey/releases/la
 
 pub const MARKER_NAME: &str = "vibekey.update";
 /// Largest exe the updater accepts (the shipped one is about 350 KB).
-pub const MAX_EXE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_EXE_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 4096;
 pub const SIG_BYTES: usize = 64;
 
@@ -132,7 +132,7 @@ impl UpdateState {
 // Signature and manifest
 
 /// True when `sig` is a valid Ed25519 signature of `msg` by one of `keys`.
-pub fn verify_with(keys: &[[u8; 32]], msg: &[u8], sig: &[u8]) -> bool {
+fn verify_with(keys: &[[u8; 32]], msg: &[u8], sig: &[u8]) -> bool {
     let Ok(sig) = ed25519_compact::Signature::from_slice(sig) else {
         return false;
     };
@@ -165,7 +165,7 @@ pub struct Manifest {
 
 impl Manifest {
     /// Name of the exe attached to the release of `v`.
-    pub fn asset_name(v: Version) -> String {
+    fn asset_name(v: Version) -> String {
         format!("vibekey-{v}-windows-x64.exe")
     }
 
@@ -189,26 +189,26 @@ impl Manifest {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else { continue };
-            let v = v.trim();
+            let v = Some(v.trim());
             match k.trim().to_ascii_lowercase().as_str() {
-                "version" => version = Some(v.to_string()),
-                "asset" => asset = Some(v.to_string()),
-                "sha256" => sha = Some(v.to_string()),
-                "size" => size = Some(v.to_string()),
+                "version" => version = v,
+                "asset" => asset = v,
+                "sha256" => sha = v,
+                "size" => size = v,
                 _ => {}
             }
         }
-        let version = Version::parse(&version.ok_or("no version")?).ok_or("bad version")?;
+        let version = Version::parse(version.ok_or("no version")?).ok_or("bad version")?;
         let asset = asset.ok_or("no asset")?;
         if asset != Manifest::asset_name(version) {
             return Err("unexpected asset name");
         }
-        let sha256 = parse_hex32(&sha.ok_or("no sha256")?).ok_or("bad sha256")?;
+        let sha256 = parse_hex32(sha.ok_or("no sha256")?).ok_or("bad sha256")?;
         let size: u64 = size.ok_or("no size")?.parse().map_err(|_| "bad size")?;
         if size == 0 || size > MAX_EXE_BYTES {
             return Err("size out of range");
         }
-        Ok(Manifest { version, asset, sha256, size })
+        Ok(Manifest { version, asset: asset.to_string(), sha256, size })
     }
 }
 
@@ -274,13 +274,13 @@ impl Marker {
 
 /// `vibekey.exe` + `.old` -> `vibekey.exe.old`. The suffix goes after the whole
 /// file name, so a renamed exe works the same way.
-pub fn sibling(exe: &Path, suffix: &str) -> PathBuf {
+fn sibling(exe: &Path, suffix: &str) -> PathBuf {
     let mut s: OsString = exe.as_os_str().to_owned();
     s.push(suffix);
     PathBuf::from(s)
 }
 
-pub fn old_path(exe: &Path) -> PathBuf {
+fn old_path(exe: &Path) -> PathBuf {
     sibling(exe, ".old")
 }
 
@@ -296,7 +296,7 @@ pub fn swap_in(exe: &Path, new: &Path) -> io::Result<()> {
     swap_in_with(exe, new, 5, Duration::from_millis(200))
 }
 
-pub fn swap_in_with(exe: &Path, new: &Path, attempts: u32, delay: Duration) -> io::Result<()> {
+fn swap_in_with(exe: &Path, new: &Path, attempts: u32, delay: Duration) -> io::Result<()> {
     let old = old_path(exe);
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old)?;

@@ -47,6 +47,11 @@ impl Ui {
         }
     }
 
+    /// Text of the current value of a choice field.
+    pub(super) fn seg_label(&self, f: Field) -> &'static str {
+        self.segments(f)[self.seg_get(f)]
+    }
+
     pub(super) fn seg_set(&mut self, f: Field, i: usize) {
         match f {
             Field::Method => {
@@ -216,6 +221,11 @@ impl Ui {
             .rev()
             .find(|(_, h)| px >= h.x && px < h.x + h.w && py >= h.y && py < h.y + h.h)
             .map(|(i, _)| i)
+    }
+
+    /// True when `id` has the keyboard focus ring (mouse use hides it).
+    pub(super) fn focused(&self, id: Id) -> bool {
+        self.kb_nav && self.focus == Some(id)
     }
 
     pub(super) fn focus_order(&self) -> Vec<Id> {

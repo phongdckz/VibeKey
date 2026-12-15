@@ -21,6 +21,16 @@ const CLASS: &str = "VibeKeySettings";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_STATE: usize = 1;
 
+/// Ask for a full repaint of the window.
+fn repaint(hwnd: HWND) {
+    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+}
+
+/// Client coordinates packed in the `lp` of a mouse message.
+fn mouse_pos(lp: LPARAM) -> (i32, i32) {
+    (lp as i16 as i32, (lp >> 16) as i16 as i32)
+}
+
 /// Window and title-bar icons follow the current mode; free the ones they replace.
 unsafe fn set_icons(hwnd: HWND, gfx: &Gfx, vietnamese: bool) {
     unsafe {
@@ -49,6 +59,49 @@ unsafe fn popup(hwnd: HWND, items: &[&str], current: usize, x: i32, y: i32) -> O
     }
 }
 
+unsafe fn register_class(hinst: HINSTANCE, class: &[u16]) {
+    let wc = WNDCLASSEXW {
+        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wnd_proc),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinst,
+        hIcon: std::ptr::null_mut(),
+        hCursor: unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) },
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class.as_ptr(),
+        hIconSm: std::ptr::null_mut(),
+    };
+    unsafe { RegisterClassExW(&wc) };
+}
+
+/// The window state with the current settings; `hwnd` is filled in by `WM_NCCREATE`.
+fn new_ui() -> Box<Ui> {
+    let settings = app().settings();
+    Box::new(Ui {
+        hwnd: std::ptr::null_mut(),
+        gfx: Gfx::new(),
+        strs: strings_for(&settings),
+        s: settings,
+        theme: Theme::new(system_is_dark()),
+        autostart: autostart::is_enabled(),
+        tab: 0,
+        menu_field: None,
+        shown_vi: hook::is_vietnamese(),
+        hits: Vec::new(),
+        hover: None,
+        pressed: None,
+        focus: None,
+        kb_nav: false,
+        scroll: 0.0,
+        content_h: 0.0,
+        tracking: false,
+        update_tag: u32::MAX,
+    })
+}
+
 /// Show the settings window on the General tab (where the update switch is).
 pub fn show_general() {
     show();
@@ -59,7 +112,7 @@ pub fn show_general() {
         }
         if let Some(ui) = ui_of(w) {
             ui.set_tab(TAB_GENERAL);
-            InvalidateRect(w, std::ptr::null(), 0);
+            repaint(w);
         }
     }
 }
@@ -75,43 +128,9 @@ pub fn show() {
         }
         let hinst = GetModuleHandleW(std::ptr::null());
         let class = wide(CLASS);
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wnd_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: hinst,
-            hIcon: std::ptr::null_mut(),
-            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
-            hbrBackground: std::ptr::null_mut(),
-            lpszMenuName: std::ptr::null(),
-            lpszClassName: class.as_ptr(),
-            hIconSm: std::ptr::null_mut(),
-        };
-        RegisterClassExW(&wc);
+        register_class(hinst, &class);
 
-        let settings = app().settings();
-        let ui = Box::new(Ui {
-            hwnd: std::ptr::null_mut(),
-            gfx: Gfx::new(),
-            strs: strings_for(&settings),
-            s: settings,
-            theme: Theme::new(system_is_dark()),
-            autostart: autostart::is_enabled(),
-            tab: 0,
-            menu_field: None,
-            shown_vi: hook::is_vietnamese(),
-            hits: Vec::new(),
-            hover: None,
-            pressed: None,
-            focus: None,
-            kb_nav: false,
-            scroll: 0.0,
-            content_h: 0.0,
-            tracking: false,
-            update_tag: u32::MAX,
-        });
+        let ui = new_ui();
         let title = wide(&format!("VibeKey - {}", ui.strs.menu_settings.trim_end_matches('.')));
         let ptr = Box::into_raw(ui);
 
@@ -174,16 +193,114 @@ unsafe fn fit_window(hwnd: HWND, center: bool) {
     }
 }
 
-
 unsafe fn ui_of<'a>(hwnd: HWND) -> Option<&'a mut Ui> {
-    let p = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut Ui;
-    if p.is_null() { None } else { Some(unsafe { &mut *p }) }
+    unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Ui).as_mut() }
 }
 
 fn max_scroll(ui: &Ui, hwnd: HWND, s: f32) -> f32 {
     let mut r: RECT = unsafe { std::mem::zeroed() };
     unsafe { GetClientRect(hwnd, &mut r) };
     (ui.content_h * s - r.bottom as f32).max(0.0)
+}
+
+/// `WM_PAINT`: draw into a memory bitmap and copy it over, so nothing flickers.
+unsafe fn paint(hwnd: HWND, ui: &mut Ui, s: f32) {
+    unsafe {
+        let mut ps: PAINTSTRUCT = std::mem::zeroed();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rc: RECT = std::mem::zeroed();
+        GetClientRect(hwnd, &mut rc);
+        let (w, h) = (rc.right, rc.bottom);
+        let mem = CreateCompatibleDC(hdc);
+        let bmp = CreateCompatibleBitmap(hdc, w, h);
+        let old = SelectObject(mem, bmp);
+        if let Some(cv) = Canvas::from_hdc(mem, &ui.gfx) {
+            cv.clear(ui.theme.bg);
+            let (content, hits) = ui.layout(Some(&cv), s, ui.tab);
+            ui.content_h = content;
+            ui.hits = hits;
+            let ms = max_scroll(ui, hwnd, s);
+            if ms > 0.0 {
+                // Thin scroll indicator.
+                let track = h as f32;
+                let bar = (track * track / (ui.content_h * s)).max(24.0);
+                let by = ui.scroll / ms * (track - bar);
+                cv.fill_round((w - 6) as f32, by, 3.0 * s, bar, 1.5 * s, with_alpha(ui.theme.sub, 0x90));
+            }
+        }
+        BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, old);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+        EndPaint(hwnd, &ps);
+    }
+}
+
+/// Tab / Shift+Tab: move the keyboard focus through the controls, wrapping around.
+fn move_focus(ui: &mut Ui, backwards: bool) {
+    ui.kb_nav = true;
+    let order = ui.focus_order();
+    if !order.is_empty() {
+        let pos = ui.focus.and_then(|f| order.iter().position(|x| *x == f));
+        let next = match (pos, backwards) {
+            (None, false) => 0,
+            (None, true) => order.len() - 1,
+            (Some(p), false) => (p + 1) % order.len(),
+            (Some(p), true) => (p + order.len() - 1) % order.len(),
+        };
+        ui.focus = Some(order[next]);
+    }
+}
+
+/// Left / Right: change the value of the focused choice, switch tab or switch mode.
+fn arrow_key(hwnd: HWND, ui: &mut Ui, right: bool) {
+    match ui.focus {
+        Some(Id::F(f)) if Ui::is_choice(f) => {
+            let n = ui.segments(f).len();
+            let cur = ui.seg_get(f);
+            let next = if right { (cur + 1).min(n - 1) } else { cur.saturating_sub(1) };
+            if next != cur {
+                ui.seg_set(f, next);
+                ui.commit();
+                repaint(hwnd);
+            }
+        }
+        Some(Id::T(i)) => {
+            let next = if right { (i + 1).min(TABS - 1) } else { i.saturating_sub(1) };
+            if next != i {
+                ui.kb_nav = true;
+                ui.set_tab(next);
+                ui.focus = Some(Id::T(next));
+                repaint(hwnd);
+            }
+        }
+        Some(Id::Mode) => {
+            ui.kb_nav = true;
+            ui.activate(Id::Mode, Some(if right { 1 } else { 0 }));
+        }
+        _ => {}
+    }
+}
+
+/// `WM_KEYDOWN`. Esc destroys the window (and `ui` with it), so nothing may touch `ui` afterwards.
+unsafe fn on_key(hwnd: HWND, ui: &mut Ui, vk: u16) {
+    match vk {
+        VK_ESCAPE => {
+            unsafe { DestroyWindow(hwnd) };
+        }
+        VK_TAB => {
+            move_focus(ui, unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
+            repaint(hwnd);
+        }
+        VK_SPACE | VK_RETURN => {
+            if let Some(f) = ui.focus {
+                ui.kb_nav = true;
+                ui.activate(f, None);
+            }
+        }
+        VK_LEFT | VK_RIGHT => arrow_key(hwnd, ui, vk == VK_RIGHT),
+        _ => {}
+    }
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -199,8 +316,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         let Some(ui) = ui_of(hwnd) else {
             return DefWindowProcW(hwnd, msg, wp, lp);
         };
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        let s = dpi as f32 / 96.0;
+        let s = ui.scale();
 
         match msg {
             WM_CREATE => {
@@ -215,50 +331,24 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                     if vi != ui.shown_vi {
                         ui.shown_vi = vi;
                         set_icons(hwnd, &ui.gfx, vi);
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        repaint(hwnd);
                     }
                     // The update worker changed something the About tab shows.
                     let tag = app().update_state().tag();
                     if tag != ui.update_tag {
                         ui.update_tag = tag;
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                        repaint(hwnd);
                     }
                 }
                 0
             }
             WM_ERASEBKGND => 1,
             WM_PAINT => {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let hdc = BeginPaint(hwnd, &mut ps);
-                let mut rc: RECT = std::mem::zeroed();
-                GetClientRect(hwnd, &mut rc);
-                let (w, h) = (rc.right, rc.bottom);
-                let mem = CreateCompatibleDC(hdc);
-                let bmp = CreateCompatibleBitmap(hdc, w, h);
-                let old = SelectObject(mem, bmp);
-                if let Some(cv) = Canvas::from_hdc(mem, &ui.gfx) {
-                    cv.clear(ui.theme.bg);
-                    let (content, hits) = ui.layout(Some(&cv), s, ui.tab);
-                    ui.content_h = content;
-                    ui.hits = hits;
-                    let ms = max_scroll(ui, hwnd, s);
-                    if ms > 0.0 {
-                        // Thin scroll indicator.
-                        let track = h as f32;
-                        let bar = (track * track / (ui.content_h * s)).max(24.0);
-                        let by = ui.scroll / ms * (track - bar);
-                        cv.fill_round((w - 6) as f32, by, 3.0 * s, bar, 1.5 * s, with_alpha(ui.theme.sub, 0x90));
-                    }
-                }
-                BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-                SelectObject(mem, old);
-                DeleteObject(bmp);
-                DeleteDC(mem);
-                EndPaint(hwnd, &ps);
+                paint(hwnd, ui, s);
                 0
             }
             WM_MOUSEMOVE => {
-                let (x, y) = (lp as i16 as i32, (lp >> 16) as i16 as i32);
+                let (x, y) = mouse_pos(lp);
                 if !ui.tracking {
                     let mut t = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -272,14 +362,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let hit = ui.hit_test(x, y);
                 if hit != ui.hover {
                     ui.hover = hit;
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    repaint(hwnd);
                 }
                 0
             }
             WM_MOUSELEAVE => {
                 ui.tracking = false;
                 ui.hover = None;
-                InvalidateRect(hwnd, std::ptr::null(), 0);
+                repaint(hwnd);
                 0
             }
             WM_SETCURSOR => {
@@ -291,13 +381,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             }
             WM_LBUTTONDOWN => {
                 ui.kb_nav = false;
-                ui.pressed = ui.hit_test(lp as i16 as i32, (lp >> 16) as i16 as i32);
+                let (x, y) = mouse_pos(lp);
+                ui.pressed = ui.hit_test(x, y);
                 SetCapture(hwnd);
                 0
             }
             WM_LBUTTONUP => {
                 ReleaseCapture();
-                let up = ui.hit_test(lp as i16 as i32, (lp >> 16) as i16 as i32);
+                let (x, y) = mouse_pos(lp);
+                let up = ui.hit_test(x, y);
                 let down = ui.pressed.take();
                 if let (Some(u), Some(d)) = (up, down) {
                     if u == d {
@@ -335,7 +427,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if let (Some(i), Some(ui)) = (chosen, ui_of(hwnd)) {
                     ui.seg_set(field, i);
                     ui.commit();
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    repaint(hwnd);
                 }
                 0
             }
@@ -343,68 +435,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let delta = (wp >> 16) as i16 as f32 / 120.0;
                 let ms = max_scroll(ui, hwnd, s);
                 ui.scroll = (ui.scroll - delta * 56.0 * s).clamp(0.0, ms);
-                InvalidateRect(hwnd, std::ptr::null(), 0);
+                repaint(hwnd);
                 0
             }
             WM_KEYDOWN => {
-                let vk = wp as u16;
-                let shift = GetKeyState(VK_SHIFT as i32) < 0;
-                match vk {
-                    VK_ESCAPE => {
-                        DestroyWindow(hwnd);
-                    }
-                    VK_TAB => {
-                        ui.kb_nav = true;
-                        let order = ui.focus_order();
-                        if !order.is_empty() {
-                            let pos = ui.focus.and_then(|f| order.iter().position(|x| *x == f));
-                            let next = match (pos, shift) {
-                                (None, false) => 0,
-                                (None, true) => order.len() - 1,
-                                (Some(p), false) => (p + 1) % order.len(),
-                                (Some(p), true) => (p + order.len() - 1) % order.len(),
-                            };
-                            ui.focus = Some(order[next]);
-                        }
-                        InvalidateRect(hwnd, std::ptr::null(), 0);
-                    }
-                    VK_SPACE | VK_RETURN => {
-                        if let Some(f) = ui.focus {
-                            ui.kb_nav = true;
-                            ui.activate(f, None);
-                        }
-                    }
-                    VK_LEFT | VK_RIGHT => {
-                        let right = vk == VK_RIGHT;
-                        match ui.focus {
-                            Some(Id::F(f)) if Ui::is_choice(f) => {
-                                let n = ui.segments(f).len();
-                                let cur = ui.seg_get(f);
-                                let next = if right { (cur + 1).min(n - 1) } else { cur.saturating_sub(1) };
-                                if next != cur {
-                                    ui.seg_set(f, next);
-                                    ui.commit();
-                                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                                }
-                            }
-                            Some(Id::T(i)) => {
-                                let next = if right { (i + 1).min(TABS - 1) } else { i.saturating_sub(1) };
-                                if next != i {
-                                    ui.kb_nav = true;
-                                    ui.set_tab(next);
-                                    ui.focus = Some(Id::T(next));
-                                    InvalidateRect(hwnd, std::ptr::null(), 0);
-                                }
-                            }
-                            Some(Id::Mode) => {
-                                ui.kb_nav = true;
-                                ui.activate(Id::Mode, Some(if right { 1 } else { 0 }));
-                            }
-                            _ => {}
-                        }
-                    }
-                    _ => {}
-                }
+                on_key(hwnd, ui, wp as u16);
                 0
             }
             WM_ACTIVATE => {
@@ -417,7 +452,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 if dark != ui.theme.dark {
                     ui.theme = Theme::new(dark);
                     apply_frame_theme(hwnd, &ui.theme);
-                    InvalidateRect(hwnd, std::ptr::null(), 0);
+                    repaint(hwnd);
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
@@ -425,10 +460,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let r = &*(lp as *const RECT);
                 SetWindowPos(hwnd, std::ptr::null_mut(), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
                 fit_window(hwnd, false);
-                InvalidateRect(hwnd, std::ptr::null(), 0);
+                repaint(hwnd);
                 0
             }
-            WM_GETMINMAXINFO => DefWindowProcW(hwnd, msg, wp, lp),
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_STATE);
                 WINDOW.store(0, Ordering::Relaxed);

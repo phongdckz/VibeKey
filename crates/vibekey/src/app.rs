@@ -4,6 +4,7 @@ use crate::config::{Paths, Settings, write_atomic};
 use crate::hook::{self, HookHandle};
 use crate::state::ModeMemory;
 use crate::update::{MARKER_NAME, UpdateState, Version};
+use crate::util::lock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -58,10 +59,6 @@ pub fn app() -> &'static App {
     APP.get().expect("app initialised in main")
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl App {
     pub fn settings(&self) -> Settings {
         lock(&self.settings).clone()
@@ -110,12 +107,7 @@ impl App {
 
     /// True the first time it is called for `v` in this run (to show one balloon per version).
     pub fn first_notice_of(&self, v: Version) -> bool {
-        let mut n = lock(&self.notified);
-        if *n == Some(v) {
-            return false;
-        }
-        *n = Some(v);
-        true
+        lock(&self.notified).replace(v) != Some(v)
     }
 
     pub fn rolled_back(&self) -> Option<Version> {
@@ -160,12 +152,18 @@ impl App {
     pub fn commit(&self, s: Settings) {
         *lock(&self.settings) = s.clone();
         let _ = self.paths.save_settings(&s);
+        self.reload_hook(s);
+    }
+
+    /// Hand `s` and a fresh read of the macro file to the hook thread, if it runs.
+    fn reload_hook(&self, s: Settings) {
         if let Some(h) = lock(&self.hook).as_ref() {
             h.update(s, self.paths.load_macros());
         }
     }
 
-    fn macros_modified(&self) -> Option<SystemTime> {
+    /// When the macro file was last written, `None` when it cannot be read.
+    pub fn macros_modified(&self) -> Option<SystemTime> {
         std::fs::metadata(&self.paths.macros).and_then(|m| m.modified()).ok()
     }
 
@@ -176,10 +174,7 @@ impl App {
         if *stamp != now {
             *stamp = now;
             drop(stamp);
-            let s = self.settings();
-            if let Some(h) = lock(&self.hook).as_ref() {
-                h.update(s, self.paths.load_macros());
-            }
+            self.reload_hook(self.settings());
         }
     }
 }

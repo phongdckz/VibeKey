@@ -1,7 +1,7 @@
 //! User-visible text in Vietnamese and English.
 
 use crate::config::Language;
-use crate::update::{UpdateError, UpdateState};
+use crate::update::{UpdateError, UpdateState, Version};
 
 /// Text of the macro editor window. `{}` is replaced by a number.
 pub struct MacroStrings {
@@ -307,7 +307,7 @@ impl Strings {
             UpdateState::Idle => self.upd_idle.to_string(),
             UpdateState::Checking => self.upd_checking.to_string(),
             UpdateState::UpToDate => self.upd_uptodate.to_string(),
-            UpdateState::Available(m) => self.upd_available.replace("{}", &m.version.to_string()),
+            UpdateState::Available(m) => with_version(self.upd_available, m.version),
             UpdateState::Downloading => self.upd_downloading.to_string(),
             UpdateState::ReadyToRestart(_) => self.upd_restart_needed.to_string(),
             UpdateState::Failed(e) => match e {
@@ -319,9 +319,14 @@ impl Strings {
                 UpdateError::Replace => self.upd_err_replace,
             }
             .to_string(),
-            UpdateState::RolledBack(v) => self.upd_rolled_back.replace("{}", &v.to_string()),
+            UpdateState::RolledBack(v) => with_version(self.upd_rolled_back, *v),
         }
     }
+}
+
+/// `text` with its `{}` replaced by the version number `v`.
+pub fn with_version(text: &str, v: Version) -> String {
+    text.replace("{}", &v.to_string())
 }
 
 /// Resolve `Auto` from the Windows UI language (0x2A = Vietnamese).

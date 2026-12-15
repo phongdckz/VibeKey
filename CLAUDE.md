@@ -44,6 +44,7 @@ crates/vibekey/                  Windows app (windows-sys + ed25519-compact; all
   src/config.rs                  vibekey.ini / macros.txt parsing, Paths::locate (portable vs %APPDATA%), write_atomic
   src/i18n.rs                    Strings (VI and EN), nested MacroStrings for the editor
   src/app.rs                     process-wide state (settings, hook handle, macro file stamp)
+  src/util.rs                    helpers shared by the Windows modules: `wide` (UTF-16 for Win32), `lock` (poison-tolerant mutex lock)
   src/autostart.rs               optional HKCU Run entry
   vibekey.manifest, vibekey.rc   asInvoker, PerMonitorV2 DPI, UTF-8 code page, Common-Controls v6; icon + version info
   examples/make_icon.rs          regenerates assets/vibekey.ico
@@ -124,7 +125,7 @@ Hook quirks worth knowing:
 - `refresh_focus()` uses `try_borrow_mut` on `STATE` and silently does nothing when `STATE` is already borrowed. Code
   that runs with `STATE` borrowed (`apply_shared`, `on_key`) must call `State::update_focus` on `self` directly, as
   `apply_shared` now does. Focus is also re-checked on every key down.
-- Unicode key events (`VK_PACKET`, what `push_unit` sends) share one per-thread "current character" slot that the target
+- Unicode key events (`VK_PACKET`, what `tap_unit` sends) share one per-thread "current character" slot that the target
   reads when it translates the key. A slow target (Windows 11 Notepad) reads it after the next packet overwrote it, so a
   batch of packets comes out as wrong letters (`instead` -> `ddddddd`, `ín` -> `nn`). Pausing between packets did NOT
   fix it. What fixed it: for programs in `Settings::paced_apps` (default `notepad.exe`), `send` types ASCII letters,

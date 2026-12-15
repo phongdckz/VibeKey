@@ -89,8 +89,9 @@ fn exe_list(v: &str) -> Vec<String> {
         .collect()
 }
 
+/// `v` is already lower-case (`Settings::parse` folds every value once).
 fn parse_bool(v: &str) -> Option<bool> {
-    match v.to_ascii_lowercase().as_str() {
+    match v {
         "1" | "true" | "yes" | "on" => Some(true),
         "0" | "false" | "no" | "off" => Some(false),
         _ => None,
@@ -106,15 +107,16 @@ impl Settings {
                 continue;
             }
             let Some((k, v)) = line.split_once('=') else { continue };
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
+            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim().to_ascii_lowercase());
+            let v = v.as_str();
             match k.as_str() {
-                "method" => match v.to_ascii_lowercase().as_str() {
+                "method" => match v {
                     "telex" => s.engine.method = InputMethod::Telex,
                     "simple_telex" | "simpletelex" => s.engine.method = InputMethod::SimpleTelex,
                     "vni" => s.engine.method = InputMethod::Vni,
                     _ => {}
                 },
-                "tone_style" => match v.to_ascii_lowercase().as_str() {
+                "tone_style" => match v {
                     "classic" => s.engine.tone_style = ToneStyle::Classic,
                     "modern" => s.engine.tone_style = ToneStyle::Modern,
                     _ => {}
@@ -125,14 +127,14 @@ impl Settings {
                 "macros" => set(&mut s.engine.macros_enabled, v),
                 "macro_auto_case" => set(&mut s.engine.macro_auto_case, v),
                 "remember_app_mode" => set(&mut s.remember_app_mode, v),
-                "hotkey" => match v.to_ascii_lowercase().as_str() {
+                "hotkey" => match v {
                     "ctrl+shift" => s.hotkey = Hotkey::CtrlShift,
                     "alt+z" => s.hotkey = Hotkey::AltZ,
                     "ctrl+space" => s.hotkey = Hotkey::CtrlSpace,
                     "none" => s.hotkey = Hotkey::None,
                     _ => {}
                 },
-                "language" => match v.to_ascii_lowercase().as_str() {
+                "language" => match v {
                     "auto" => s.language = Language::Auto,
                     "vi" | "vietnamese" => s.language = Language::Vietnamese,
                     "en" | "english" => s.language = Language::English,
@@ -400,6 +402,17 @@ mod tests {
         assert_eq!(last, Some(false));
         assert_eq!(back.get("chrome.exe"), Some(false));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keys_and_values_ignore_case() {
+        let s = Settings::parse("METHOD=VNI\nTone_Style=Modern\nHotKey=Alt+Z\nlanguage=EN\nTRACE=On\nspell_check=FALSE\nexcluded_apps=Game.EXE\n");
+        assert_eq!(s.engine.method, InputMethod::Vni);
+        assert_eq!(s.engine.tone_style, ToneStyle::Modern);
+        assert_eq!(s.hotkey, Hotkey::AltZ);
+        assert_eq!(s.language, Language::English);
+        assert!(s.trace && !s.engine.spell_check);
+        assert_eq!(s.excluded_apps, vec!["game.exe".to_string()]);
     }
 
     #[test]

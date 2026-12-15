@@ -89,16 +89,17 @@ pub fn strings_for(s: &Settings) -> &'static Strings {
     i18n::pick(s.language, unsafe { GetUserDefaultUILanguage() })
 }
 
+/// Set one 32-bit DWM window attribute.
+unsafe fn dwm_set(hwnd: HWND, attr: u32, value: u32) {
+    unsafe { DwmSetWindowAttribute(hwnd, attr, &value as *const u32 as *const _, 4) };
+}
+
 pub(crate) unsafe fn apply_frame_theme(hwnd: HWND, th: &Theme) {
+    let bgr = |c: Color| ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
     unsafe {
-        let dark = th.dark as u32;
-        DwmSetWindowAttribute(hwnd, 20, &dark as *const u32 as *const _, 4); // immersive dark mode
-        let bgr = |c: Color| ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF);
-        let cap = bgr(th.bg);
-        DwmSetWindowAttribute(hwnd, 35, &cap as *const u32 as *const _, 4); // caption colour
-        let txt = bgr(th.text);
-        DwmSetWindowAttribute(hwnd, 36, &txt as *const u32 as *const _, 4); // caption text
-        let brd = bgr(th.bg);
-        DwmSetWindowAttribute(hwnd, 34, &brd as *const u32 as *const _, 4); // border colour
+        dwm_set(hwnd, 20, th.dark as u32); // immersive dark mode
+        dwm_set(hwnd, 35, bgr(th.bg)); // caption colour
+        dwm_set(hwnd, 36, bgr(th.text)); // caption text
+        dwm_set(hwnd, 34, bgr(th.bg)); // border colour
     }
 }
