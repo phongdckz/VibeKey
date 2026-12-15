@@ -55,7 +55,7 @@ fn main() {
     if first_run {
         let _ = paths.save_settings(&settings);
     }
-    // Start in the mode of the last run (Vietnamese on the very first start).
+    // Start in the mode of the last run (English on the very first start).
     // A program with its own remembered mode takes over once it has focus.
     let (last_mode, memory) = paths.load_mode_memory();
     if settings.trace {
@@ -79,7 +79,7 @@ fn main() {
     let Some(hwnd) = shell::create() else {
         return;
     };
-    match hook::start(settings, macros, hwnd, last_mode.unwrap_or(true), app.memory()) {
+    match hook::start(settings, macros, hwnd, last_mode.unwrap_or(false), app.memory()) {
         Ok(h) => app.set_hook(h),
         Err(_) => unsafe {
             DestroyWindow(hwnd);

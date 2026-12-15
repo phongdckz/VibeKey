@@ -40,7 +40,7 @@ fn main() {
     let gfx = Gfx::new();
     let tmp = std::env::temp_dir().join("vibekey_icon_tmp.png");
 
-    // --- .ico: the Vietnamese (blue) logo at every size Windows asks for.
+    // --- .ico: the Vietnamese (red) logo at every size Windows asks for.
     let sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256];
     let mut images: Vec<(i32, Vec<u8>)> = Vec::new();
     for &size in &sizes {

@@ -2,7 +2,7 @@
 
 A small, portable Vietnamese keyboard for Windows, written in Rust.
 
-The icon is a white **V** with an amber tone mark on blue while Vietnamese is on, and a white **E** on grey while it is off.
+The icon is a white **V** with a yellow tone mark on red while Vietnamese is on, and a white **E** on blue while it is off.
 
 - One file, about 350 KB, no installer, no DLL, no network access.
 - Telex, Simple Telex and VNI. Output is Unicode.
@@ -65,7 +65,7 @@ All options are in the settings window and in `vibekey.ini`.
 
 ### Remembered mode
 
-VibeKey starts in the mode it was in when you last closed it (Vietnamese on the very first start). There is no "start in Vietnamese" setting any more; an old `start_vietnamese` line in `vibekey.ini` is ignored.
+VibeKey starts in the mode it was in when you last closed it (English on the very first start). There is no "start in Vietnamese" setting any more; an old `start_vietnamese` line in `vibekey.ini` is ignored.
 
 With "Remember mode per app" on (the default), each program keeps its own mode. When you leave a program, VibeKey remembers the mode you left it in, and when you come back it switches to that mode. A program VibeKey has not seen yet keeps the current mode. Switching with the hotkey, the tray icon or the Vi / En switch changes the mode of the program you are in. Clicking the taskbar or the tray does not count as leaving the program.
 

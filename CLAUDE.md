@@ -90,7 +90,7 @@ moved by hand.
 - Changing the macro file: the shell timer polls its mtime every 3 s and reloads; the editor calls
   `app().refresh_macros_if_changed()` after saving to apply at once.
 - `vibekey.state` (next to the ini) holds the mode of the last run (`mode=vi|en`) and `app=<exe>;<vi|en>` lines (max 256,
-  least recently changed dropped first). There is NO start-up setting: the app starts in the saved mode (Vietnamese on
+  least recently changed dropped first). There is NO start-up setting: the app starts in the saved mode (English on
   the first run). The old `start_vietnamese` ini key is ignored. The hook thread never writes files: it changes
   `ModeMemory` (shared `Arc<Mutex>`) and posts `WM_APP_STATE`; the shell restarts a 2 s `TIMER_SAVE`, and
   `app().save_state()` writes only if the text changed. `main` saves once more after the hook thread has stopped.

@@ -3,6 +3,16 @@
 All notable changes to VibeKey. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/). Dates are written as MMM D, YYYY.
 
+## [Unreleased]
+
+### Changed
+
+- VibeKey now starts in English on the very first start (it was Vietnamese). This applies whenever there is no
+  `vibekey.state` yet, so an upgrade from 0.1.0 also starts in English once; after that the last mode is restored as
+  before.
+- New logo colours. Vietnamese mode is a white V with a yellow tone mark on red, English mode is a white E on blue (it was
+  amber on blue and white on slate grey). The tray icon, the window icon and the exe icon (`vibekey.ico`) all follow.
+
 ## [0.1.1] - Dec 14, 2026
 
 ### Added

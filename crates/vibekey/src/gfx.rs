@@ -274,19 +274,19 @@ impl Drop for Canvas<'_> {
 // The VibeKey logo. One drawing routine serves the tray icon, the window icon
 // and (through the `make_icon` example) the .ico embedded in the exe.
 
+const LOGO_RED: Color = rgb(0xC6, 0x28, 0x28);
 const LOGO_BLUE: Color = rgb(0x0F, 0x6C, 0xBD);
-const LOGO_SLATE: Color = rgb(0x5C, 0x64, 0x70);
-const LOGO_MARK: Color = rgb(0xFF, 0xC8, 0x3D);
+const LOGO_MARK: Color = rgb(0xFF, 0xD4, 0x3B);
 const LOGO_WHITE: Color = rgb(0xFF, 0xFF, 0xFF);
 
 /// Draw the logo into a `size` x `size` square.
 ///
-/// Vietnamese: a white V under an amber tone mark on blue.
-/// English: a white E on slate grey, without the mark.
+/// Vietnamese: a white V under a yellow tone mark on red.
+/// English: a white E on blue, without the mark.
 pub fn draw_logo(cv: &Canvas, size: f32, vietnamese: bool) {
     let s = size;
     let p = |x: f32, y: f32| (x * s, y * s);
-    cv.fill_round(0.0, 0.0, s, s, s * 0.22, if vietnamese { LOGO_BLUE } else { LOGO_SLATE });
+    cv.fill_round(0.0, 0.0, s, s, s * 0.22, if vietnamese { LOGO_RED } else { LOGO_BLUE });
     // Thinner strokes would fill in at 16 px, so the weight has a floor.
     let stroke = (s * 0.16).max(2.4);
     if vietnamese {
