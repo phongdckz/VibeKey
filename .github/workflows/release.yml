@@ -5,13 +5,16 @@ on:
     tags:
       - '[0-9]*.[0-9]*.[0-9]*'
 
-permissions: 
+permissions:
   contents: write
 
 jobs:
   build:
     name: Build Windows x64
     runs-on: windows-latest
+    # The signing key lives in this environment. Add a required reviewer to it
+    # (Settings, Environments, release) so a pushed tag cannot sign by itself.
+    environment: release
 
     steps:
       - name: Validate version tag
@@ -24,6 +27,18 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+
+      # The in-app updater compares the version built into the exe with the
+      # version in update.txt. If they disagree, every install would be offered
+      # the same update again.
+      - name: Check that Cargo.toml has the tag's version
+        shell: bash
+        run: |
+          CARGO_VERSION=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [[ "${CARGO_VERSION}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "Cargo.toml version '${CARGO_VERSION}' does not match tag '${GITHUB_REF_NAME}'"
+            exit 1
+          fi
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -43,7 +58,39 @@ jobs:
 
           cp "target/x86_64-pc-windows-msvc/release/${BINARY_NAME}.exe" \
              "dist/${BINARY_NAME}-${GITHUB_REF_NAME}-windows-x64.exe"
-      
+
+      # update.txt is what the app reads; update.txt.sig is an Ed25519
+      # signature over its exact bytes. The matching public key is in
+      # crates/vibekey/src/update.rs (PUBLIC_KEYS).
+      - name: Write and sign update manifest
+        shell: bash
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "Secret UPDATE_SIGNING_KEY is not set; a release without a signed manifest cannot be installed by the updater."
+            exit 1
+          fi
+          openssl version
+
+          BINARY_NAME=$(cargo metadata --no-deps --format-version 1 | \
+            python -c "import json,sys; d=json.load(sys.stdin); print(next(t['name'] for p in d['packages'] for t in p['targets'] if 'bin' in t['kind']))")
+          ASSET="${BINARY_NAME}-${GITHUB_REF_NAME}-windows-x64.exe"
+          SUM=$(sha256sum "dist/${ASSET}" | cut -d' ' -f1)
+          SIZE=$(stat -c %s "dist/${ASSET}")
+          printf 'version=%s\nasset=%s\nsha256=%s\nsize=%s\n' "${GITHUB_REF_NAME}" "${ASSET}" "${SUM}" "${SIZE}" > dist/update.txt
+
+          umask 077
+          KEY_FILE="${RUNNER_TEMP}/update-signing-key.pem"
+          printf '%s\n' "${UPDATE_SIGNING_KEY}" > "${KEY_FILE}"
+          openssl pkeyutl -sign -rawin -inkey "${KEY_FILE}" -in dist/update.txt -out dist/update.txt.sig
+          rm -f "${KEY_FILE}"
+
+          # An Ed25519 signature is exactly 64 bytes; anything else means the step went wrong.
+          test "$(stat -c %s dist/update.txt.sig)" = "64"
+          cat dist/update.txt
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

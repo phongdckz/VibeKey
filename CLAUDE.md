@@ -6,9 +6,9 @@ About tab, so the file list there is incomplete). User-facing behaviour and sett
 
 ## What it is
 
-A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 350 KB), no installer, no network,
-no runtime dependency except `windows-sys`. Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
-window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.3 (see `Cargo.toml`).
+A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 450 KB), no installer, no network unless the user turns on the update
+check, no runtime dependency except `windows-sys` and one small signature crate (`ed25519-compact`, update check only). Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
+window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.4 (see `Cargo.toml`).
 
 ## Workspace
 
@@ -24,7 +24,7 @@ crates/vibekey-engine/           PURE Rust. No I/O, no platform code, #![forbid(
   src/engine.rs                  public API: Engine::key / backspace / literal -> Action::{Pass, Replace}
   tests/typing.rs                golden tests + random-input consistency test
   benches/engine.rs              std-only benchmark + output fingerprint (harness = false)
-crates/vibekey/                  Windows app (windows-sys only; all `unsafe` lives here)
+crates/vibekey/                  Windows app (windows-sys + ed25519-compact; all `unsafe` lives here)
   src/main.rs                    start-up, single instance mutex, message loop (calls macro_editor::pre_translate)
   src/hook.rs                    low-level keyboard/mouse hooks, SendInput, hotkeys, the Engine (own thread)
   src/shell.rs                   hidden "VibeKeyShell" window: tray icon, tray menu, 3 s macro-file poll timer
@@ -34,6 +34,8 @@ crates/vibekey/                  Windows app (windows-sys only; all `unsafe` liv
     model.rs                       what controls read and change, activate, tabs, hit test (no drawing)
     paint.rs                       layout (measure + paint in one pass), draw_row, draw_button, About card
     window.rs                      window class, show(), sizing, wnd_proc
+  src/update.rs                  PURE update logic: Version, signed Manifest, marker file, swap_in / rollback (tested)
+  src/update_net.rs              WinHTTP GET, BCrypt SHA-256, update worker threads, watch_new_instance (all update `unsafe`)
   src/trace.rs                   opt-in diagnostic log (trace=true), written by its own thread, never from the hook
   src/state.rs                   ModeMemory: last mode + per-program mode, vibekey.state text (pure, tested)
   src/macro_editor.rs            macro editor window "VibeKeyMacros", NATIVE controls (list view + edits)
@@ -139,6 +141,36 @@ Hook quirks worth knowing:
 - The foreground WinEvent hook uses `WINEVENT_SKIPOWNPROCESS`, so entering VibeKey's own windows is detected only on the
   next key press.
 
+## Updates (self-update from GitHub Releases)
+
+Opt-in (`check_updates`, default false; the About tab button always works). Flow and trust model:
+
+- The release workflow writes `update.txt` (`version`, `asset`, `sha256`, `size`) and `update.txt.sig` (raw 64-byte Ed25519
+  over the exact bytes of `update.txt`). The app fetches `releases/latest/download/update.txt(.sig)`, calls `update::verify`
+  BEFORE `Manifest::parse`, builds the asset URL itself (`Manifest::asset_url`, never read from the manifest), checks size,
+  `MZ` and SHA-256 (`update_net::sha256`, BCrypt), then `update::swap_in` (rename exe -> `.old`, `.new` -> exe, 5 retries for
+  an antivirus lock, undo on failure). A running exe can be renamed but not overwritten, which is the whole trick.
+- `PUBLIC_KEYS` in `update.rs` is the only trust anchor. It holds the release public key (set for 0.1.4); an all-zero
+  slot never verifies (fail closed). The private key lives only in the GitHub secret `UPDATE_SIGNING_KEY` and an offline backup;
+  never put it, or any token, in the repo. The second slot is for key rotation.
+- Workers (`update_net::spawn_check` / `spawn_install`) run on their own thread, never the hook or UI thread, and report
+  through `App::set_update_state` + one `WM_APP_UPDATE` posted to the shell. `release` has `panic = "abort"`, so a worker must
+  not panic: no `unwrap` in `update_net.rs`.
+- After an install the shell calls `macro_editor::close_for_restart()` (the editor's own save prompt; Cancel aborts the
+  restart), then the existing Restart path in `main` starts the exe from `App::exe_path` (cached at start: after the rename
+  `current_exe()` may report either name). `App::watch_restart` makes the OLD process watch the new one for 10 s
+  (`watch_new_instance`): the new tray window `VibeKeyShell` appearing is success; the new exe exiting first triggers
+  `update::rollback` and a relaunch of the old exe; a slow-but-alive new exe is left alone.
+- `vibekey.update` marker (`state=pending|rolled_back`, `version`) lives in the settings folder. A `pending` marker for the
+  running version arms `TIMER_HEALTHY` (60 s, 5 s in debug builds); if the hook thread is still alive then,
+  `update::confirm_healthy` deletes `vibekey.exe.old` and the marker. Nothing else deletes `.old`. `rolled_back` makes that
+  version "not offered again in this run".
+- Debug builds only (`cfg(debug_assertions)`, absent from release): `VIBEKEY_UPDATE_BASE` (replaces the `releases` base,
+  may be `http://127.0.0.1:PORT/...`) and `VIBEKEY_UPDATE_PUBKEY` (64 hex digits, extra trusted key). They let the whole flow
+  run against a local HTTP server with a throwaway key; see "Testing" below.
+- The workflow refuses a tag that differs from the `Cargo.toml` version (otherwise every install would be offered the same
+  update again) and fails if the `UPDATE_SIGNING_KEY` secret is missing.
+
 ## Conventions
 
 - Text (code, comments, docs, UI strings in English): ASCII hyphen `-` only. No en dash or em dash anywhere.
@@ -165,6 +197,13 @@ Hook quirks worth knowing:
   save 106, close 107, status static has id 0) with `WM_SETTEXT` / `BM_CLICK`, and `PrintWindow(hwnd, dc, 2)` to capture.
 - PowerShell 5.1 traps: passing `$null` to a string P/Invoke parameter sends `""` (use `[NullString]::Value`); a script
   with non-ASCII text needs a UTF-8 BOM; `Set-ItemProperty` on theme registry values needs `-Type DWord`.
+- Updater test without GitHub: build a copy of the repo with a higher version in `Cargo.toml` (in a scratch folder, so the
+  real tree is untouched), serve `releases/latest/download/update.txt(.sig)` and `releases/download/X.Y.Z/<asset>` from a
+  PowerShell `HttpListener`, sign `update.txt` with a throwaway `openssl genpkey -algorithm ed25519` key, start a COPY of the
+  old debug exe with `VIBEKEY_UPDATE_BASE` and `VIBEKEY_UPDATE_PUBKEY` set, open About (`WM_APP+3` to the shell, click the
+  About tab), post `WM_APP+21` to the settings window (check, then again for the confirm box), and answer the box with
+  `WM_COMMAND` (`IDYES` = 6, `IDNO` = 7, `IDCANCEL` = 2). Use `[NullString]::Value` for a null window title in `FindWindowW`.
+  `cargo test -p vibekey -- --ignored` runs the one test that needs a real network.
 - A second launch of `vibekey.exe` only forwards to the running instance (mutex `Local\VibeKey.Singleton`), and a
   running exe locks `target\...\vibekey.exe`. Stop only processes you started.
 
@@ -173,5 +212,7 @@ Hook quirks worth knowing:
 Not tested live: browsers, Office, terminals, games, remote desktop, elevated windows, high-DPI, multiple keyboard
 layouts, the tray menu, "Start with Windows", VNI and Simple Telex in a real app, long-running stability. Output is
 Unicode only (no TCVN3, VNI-Windows, VIQR, CP1258, no charset converter). Not code-signed (SmartScreen may warn).
+The updater was exercised end to end only against a local test server (see "Testing"). Not tried: the tray balloon and its
+click, the one-time "ask" balloon for upgraders, a real GitHub release (the repo must be public and the secret `UPDATE_SIGNING_KEY` must match `PUBLIC_KEYS`), Windows 10, FAT32 / exFAT, a read-only program folder, a proxy.
 The macro editor was checked at 100% scale in light and dark mode through window messages; its hook bypass (macros off in
 own windows) is compiled and reviewed but not exercised with real typing.

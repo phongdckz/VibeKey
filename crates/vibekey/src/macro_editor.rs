@@ -140,6 +140,22 @@ fn window_title(strs: &Strings, dirty: bool) -> String {
     format!("VibeKey - {}{}", strs.mac.title, if dirty { " *" } else { "" })
 }
 
+/// Close the editor before the program restarts, through the editor's own
+/// close path, so unsaved changes are offered for saving. Returns false when
+/// the user cancelled (the editor stays open and the restart must not happen).
+pub fn close_for_restart() -> bool {
+    unsafe {
+        let w = WINDOW.load(Ordering::Relaxed) as HWND;
+        if w.is_null() {
+            return true;
+        }
+        SetForegroundWindow(w);
+        // WM_CLOSE asks "save changes?" when dirty and destroys the window unless cancelled.
+        SendMessageW(w, WM_CLOSE, 0, 0);
+        WINDOW.load(Ordering::Relaxed) == 0
+    }
+}
+
 /// Open the editor, or bring it to the front if it is already open.
 pub fn show() {
     unsafe {

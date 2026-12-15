@@ -15,7 +15,7 @@ crates/
     src/engine.rs             public API, screen diff, word breaks
     tests/typing.rs           golden tests and a random-input sync test
     benches/engine.rs         std-only benchmark and output fingerprint (cargo bench)
-  vibekey/                    Windows application (windows-sys only)
+  vibekey/                    Windows application (windows-sys, plus ed25519-compact for update signatures)
     src/hook.rs               low-level hooks, SendInput, hotkeys
     src/shell.rs              hidden window, tray icon and menu
     src/ui/                   settings window (hand-drawn flat controls)
@@ -99,6 +99,7 @@ When a word becomes invalid (for example `windows`, `www`) the engine sets `fore
 |--------|------|-------------------------|
 | UI thread | tray window, settings window, message loop | `Arc<Mutex<Shared>>`, `PostThreadMessageW` |
 | Hook thread | keyboard and mouse hooks, WinEvent hook, the `Engine` | atomics, thread messages |
+| Update worker (short-lived) | one update check or install: WinHTTP, SHA-256, file swap | `App` update state + `WM_APP_UPDATE` to the tray window |
 
 The hook callback must return fast or Windows removes the hook. It therefore only runs the engine and sends one `SendInput` batch. Anything that can block (reading files, parsing macros) happens on the UI side and the result is handed over as a message.
 
@@ -113,6 +114,12 @@ The hook callback must return fast or Windows removes the hook. It therefore onl
 ### Elevated windows
 
 Windows blocks a normal process from injecting input into an elevated one (UIPI). VibeKey tries to open the foreground process token and, if that fails, does nothing so that keys are not swallowed when they could not be re-sent. This is the intended design and has **not been tested** against a real elevated window. Whether a low-level hook still sees keys there, and whether a failed token open is a reliable sign of elevation, are unverified. Expect Vietnamese typing not to work inside elevated windows unless VibeKey itself runs as administrator.
+
+### Updater
+
+Off by default (`check_updates`). The release workflow publishes `update.txt` (version, asset name, SHA-256, size) and `update.txt.sig` (Ed25519 over those exact bytes). The app checks the signature first, then reads the manifest, builds the download address itself from a pinned base, and checks size, `MZ` and SHA-256 of the download. The swap renames the running exe to `.old` and puts the new file in its place; the old process then watches the new one for 10 seconds and rolls back if it exits without showing its window. A marker file (`vibekey.update`) tells the new process that it is the first run after an update; after a minute with the hook alive it deletes `.old`. Details, files and traps are in `CLAUDE.md` ("Updates"); the pure logic is `update.rs` (tested), everything that touches Windows is `update_net.rs`.
+
+Trust: the public key in `update.rs` is the only anchor. A leaked private key means a hostile update for every user who turned updates on, so the key lives in a protected GitHub Environment and an offline backup. The signature is not Authenticode: Windows does not know it.
 
 ### Configuration and portability
 
@@ -140,7 +147,7 @@ cargo run -p vibekey --example make_icon -- crates\vibekey\assets\vibekey.ico pr
 
 ## Size
 
-The release profile uses `opt-level = "z"`, link-time optimisation, one codegen unit, `panic = "abort"` and symbol stripping. The only run-time dependency is `windows-sys`, which compiles to direct imports. `embed-resource` is a build-time dependency only. GDI+ ships with Windows.
+The release profile uses `opt-level = "z"`, link-time optimisation, one codegen unit, `panic = "abort"` and symbol stripping. The run-time dependencies are `windows-sys`, which compiles to direct imports, and `ed25519-compact` (pure Rust, no dependencies of its own), used only to check update signatures. `embed-resource` is a build-time dependency only. GDI+ ships with Windows.
 
 ### Backspace and the raw keys
 

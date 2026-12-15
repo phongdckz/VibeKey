@@ -21,6 +21,9 @@ mod state;
 mod trace;
 #[cfg(windows)]
 mod ui;
+mod update;
+#[cfg(windows)]
+mod update_net;
 
 #[cfg(windows)]
 fn main() {
@@ -44,15 +47,16 @@ fn main() {
         h
     };
 
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
+    // Taken once: after an update the file is renamed and Windows may report either name later.
+    let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("vibekey.exe"));
+    let exe_dir = exe_path.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let paths = config::Paths::locate(&exe_dir, std::env::var_os("APPDATA").map(PathBuf::from));
     let first_run = !paths.ini.exists();
-    let settings = paths.load_settings();
+    let mut settings = paths.load_settings();
     let macros = paths.load_macros();
     if first_run {
+        // The settings window opens now and shows the update switch, so the user is asked.
+        settings.update_prompted = true;
         let _ = paths.save_settings(&settings);
     }
     // Start in the mode of the last run (English on the very first start).
@@ -70,7 +74,8 @@ fn main() {
             ),
         );
     }
-    let app = app::init(paths, settings.clone(), memory);
+    let app = app::init(paths, exe_path, settings.clone(), memory);
+    read_update_marker(app);
 
     let Some(_gdiplus) = gfx::Startup::new() else {
         return;
@@ -116,8 +121,46 @@ fn main() {
         unsafe {
             CloseHandle(guard);
         }
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn();
+        let exe = app.exe_path().to_path_buf();
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        let child = std::process::Command::new(&exe).args(&args).spawn();
+        // After an update, watch the new instance: if it dies before it shows
+        // its window, put the old exe back and start that instead.
+        if app.watch_restart() {
+            if let (Ok(mut child), update::UpdateState::ReadyToRestart(v)) = (child, app.update_state()) {
+                let wait = std::time::Duration::from_secs(10);
+                if update_net::watch_new_instance(&mut child, &exe, &app.marker_path(), v, wait) == update_net::Watch::RolledBack {
+                    let _ = std::process::Command::new(&exe).args(&args).spawn();
+                }
+            }
+        }
+    }
+}
+
+/// Read what the last update left behind. A pending marker for this very
+/// version means this is the first run after an update: the shell confirms it
+/// is healthy after a minute and then deletes the old exe. A rolled-back
+/// marker means the newer version failed to start and this (old) exe is back.
+#[cfg(windows)]
+fn read_update_marker(app: &'static app::App) {
+    let path = app.marker_path();
+    let small = std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() < 1024);
+    if !small {
+        return;
+    }
+    let Some(marker) = std::fs::read_to_string(&path).ok().and_then(|t| update::Marker::parse(&t)) else {
+        let _ = std::fs::remove_file(&path);
+        return;
+    };
+    match marker.state {
+        update::MarkerState::Pending if marker.version == update::Version::current() => app.set_post_update(true),
+        update::MarkerState::RolledBack => {
+            app.set_rolled_back(marker.version);
+            let _ = std::fs::remove_file(&path);
+        }
+        // A pending marker for another version is stale; keep the old exe, drop the marker.
+        update::MarkerState::Pending => {
+            let _ = std::fs::remove_file(&path);
         }
     }
 }

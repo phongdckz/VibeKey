@@ -1,6 +1,6 @@
 //! What the controls are and what they change. No drawing happens here.
 
-use super::{Btn, Field, Id, Ui, WM_OPEN_MENU, strings_for, wide};
+use super::{Btn, Field, Id, Ui, WM_OPEN_MENU, WM_UPDATE_ACTION, strings_for, wide};
 use super::{TABS, TAB_GENERAL};
 use crate::app::app;
 use crate::autostart;
@@ -74,6 +74,7 @@ impl Ui {
             Field::Macros => self.s.engine.macros_enabled,
             Field::AppMode => self.s.remember_app_mode,
             Field::Autostart => self.autostart,
+            Field::UpdateCheck => self.s.check_updates,
             _ => false,
         }
     }
@@ -85,6 +86,10 @@ impl Ui {
             Field::AutoRestore => self.s.engine.auto_restore ^= true,
             Field::Macros => self.s.engine.macros_enabled ^= true,
             Field::AppMode => self.s.remember_app_mode ^= true,
+            Field::UpdateCheck => {
+                self.s.check_updates ^= true;
+                self.s.update_prompted = true;
+            }
             Field::Autostart => {
                 let want = !self.autostart;
                 if autostart::set_enabled(want) {
@@ -130,12 +135,15 @@ impl Ui {
                 (Field::AppMode, t.remember_app_mode, t.remember_app_mode_hint),
                 (Field::Autostart, t.start_with_windows, t.start_with_windows_hint),
                 (Field::Language, t.language, ""),
+                (Field::UpdateCheck, t.update_check, t.update_check_hint),
             ],
             _ => vec![],
         }
     }
 
     pub(super) fn commit(&mut self) {
+        // The program may have set `update_prompted` since this window opened; never undo that.
+        self.s.update_prompted |= app().settings().update_prompted;
         app().commit(self.s.clone());
         unsafe {
             PostMessageW(crate::shell::window(), crate::shell::WM_REFRESH, 0, 0);
@@ -177,6 +185,9 @@ impl Ui {
                 self.commit();
             }
             Id::B(Btn::EditMacros) => crate::macro_editor::show(),
+            Id::B(Btn::Update) => unsafe {
+                PostMessageW(self.hwnd, WM_UPDATE_ACTION, 0, 0);
+            },
             Id::B(Btn::OpenFolder) => {
                 let dir = wide(&app().paths.dir.display().to_string());
                 unsafe {

@@ -1,6 +1,7 @@
 //! User-visible text in Vietnamese and English.
 
 use crate::config::Language;
+use crate::update::{UpdateError, UpdateState};
 
 /// Text of the macro editor window. `{}` is replaced by a number.
 pub struct MacroStrings {
@@ -76,6 +77,31 @@ pub struct Strings {
     pub footer_portable: &'static str,
     pub footer_appdata: &'static str,
     pub open_folder: &'static str,
+    pub update_check: &'static str,
+    pub update_check_hint: &'static str,
+    pub about_updates: &'static str,
+    pub btn_check: &'static str,
+    pub btn_install: &'static str,
+    pub menu_update: &'static str,
+    pub tip_update: &'static str,
+    pub balloon_update: &'static str,
+    pub balloon_ask: &'static str,
+    pub upd_idle: &'static str,
+    pub upd_checking: &'static str,
+    pub upd_uptodate: &'static str,
+    pub upd_available: &'static str,
+    pub upd_downloading: &'static str,
+    pub upd_restart_needed: &'static str,
+    pub upd_err_network: &'static str,
+    pub upd_err_invalid: &'static str,
+    pub upd_err_signature: &'static str,
+    pub upd_err_hash: &'static str,
+    pub upd_err_folder: &'static str,
+    pub upd_err_replace: &'static str,
+    pub upd_rolled_back: &'static str,
+    pub ask_install_title: &'static str,
+    pub ask_install: &'static str,
+    pub ask_open_page: &'static str,
 }
 
 pub static VI: Strings = Strings {
@@ -149,6 +175,31 @@ pub static VI: Strings = Strings {
     footer_portable: "Chế độ di động: cài đặt lưu cạnh chương trình",
     footer_appdata: "Cài đặt lưu trong thư mục AppData",
     open_folder: "Mở thư mục",
+    update_check: "Kiểm tra cập nhật mỗi ngày",
+    update_check_hint: "Kết nối github.com khoảng một lần mỗi ngày. Mặc định tắt.",
+    about_updates: "Cập nhật",
+    btn_check: "Kiểm tra",
+    btn_install: "Cập nhật",
+    menu_update: "Cập nhật lên {}...",
+    tip_update: " (có bản cập nhật)",
+    balloon_update: "Đã có phiên bản {}. Bấm để cập nhật.",
+    balloon_ask: "VibeKey có thể tự kiểm tra bản cập nhật. Bấm để chọn.",
+    upd_idle: "Chưa kiểm tra",
+    upd_checking: "Đang kiểm tra...",
+    upd_uptodate: "Đã là bản mới nhất",
+    upd_available: "Có phiên bản {}",
+    upd_downloading: "Đang tải...",
+    upd_restart_needed: "Khởi động lại VibeKey để hoàn tất cập nhật",
+    upd_err_network: "Không kết nối được github.com",
+    upd_err_invalid: "Bản phát hành không hợp lệ",
+    upd_err_signature: "Chữ ký không hợp lệ",
+    upd_err_hash: "Tệp tải về bị hỏng",
+    upd_err_folder: "Không ghi được vào thư mục chương trình",
+    upd_err_replace: "Không thay được chương trình",
+    upd_rolled_back: "Phiên bản {} không chạy được, đã giữ bản cũ",
+    ask_install_title: "Cập nhật VibeKey",
+    ask_install: "Tải và cài phiên bản {} ngay bây giờ? VibeKey sẽ khởi động lại. Cài đặt và gõ tắt được giữ nguyên.",
+    ask_open_page: "VibeKey không tự cập nhật được. Mở trang tải về?",
 };
 
 pub static EN: Strings = Strings {
@@ -222,7 +273,56 @@ pub static EN: Strings = Strings {
     footer_portable: "Portable mode: settings are stored next to the program",
     footer_appdata: "Settings are stored in the AppData folder",
     open_folder: "Open folder",
+    update_check: "Check for updates daily",
+    update_check_hint: "Contacts github.com about once a day. Off by default.",
+    about_updates: "Updates",
+    btn_check: "Check now",
+    btn_install: "Update now",
+    menu_update: "Update to {}...",
+    tip_update: " (update available)",
+    balloon_update: "Version {} is available. Click to update.",
+    balloon_ask: "VibeKey can check for updates. Click to choose.",
+    upd_idle: "Not checked",
+    upd_checking: "Checking...",
+    upd_uptodate: "Up to date",
+    upd_available: "Version {} is available",
+    upd_downloading: "Downloading...",
+    upd_restart_needed: "Restart VibeKey to finish updating",
+    upd_err_network: "Could not reach github.com",
+    upd_err_invalid: "The release is not valid",
+    upd_err_signature: "Signature check failed",
+    upd_err_hash: "The download is damaged",
+    upd_err_folder: "Cannot write to the program folder",
+    upd_err_replace: "Could not replace the program",
+    upd_rolled_back: "Version {} did not start, kept the old one",
+    ask_install_title: "VibeKey update",
+    ask_install: "Download and install version {} now? VibeKey will restart. Your settings and macros are kept.",
+    ask_open_page: "VibeKey could not update itself. Open the download page instead?",
 };
+
+impl Strings {
+    /// One line for the About tab (and for an error box) describing the update state.
+    pub fn update_status(&self, st: &UpdateState) -> String {
+        match st {
+            UpdateState::Idle => self.upd_idle.to_string(),
+            UpdateState::Checking => self.upd_checking.to_string(),
+            UpdateState::UpToDate => self.upd_uptodate.to_string(),
+            UpdateState::Available(m) => self.upd_available.replace("{}", &m.version.to_string()),
+            UpdateState::Downloading => self.upd_downloading.to_string(),
+            UpdateState::ReadyToRestart(_) => self.upd_restart_needed.to_string(),
+            UpdateState::Failed(e) => match e {
+                UpdateError::Network => self.upd_err_network,
+                UpdateError::Invalid => self.upd_err_invalid,
+                UpdateError::Signature => self.upd_err_signature,
+                UpdateError::Hash => self.upd_err_hash,
+                UpdateError::ReadOnlyFolder => self.upd_err_folder,
+                UpdateError::Replace => self.upd_err_replace,
+            }
+            .to_string(),
+            UpdateState::RolledBack(v) => self.upd_rolled_back.replace("{}", &v.to_string()),
+        }
+    }
+}
 
 /// Resolve `Auto` from the Windows UI language (0x2A = Vietnamese).
 pub fn pick(lang: Language, system_lang_id: u16) -> &'static Strings {

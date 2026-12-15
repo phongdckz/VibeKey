@@ -4,12 +4,12 @@ A small, portable Vietnamese keyboard for Windows, written in Rust.
 
 The icon is a white **V** on red while Vietnamese is on, and a white **E** on blue while it is off.
 
-- One file, about 350 KB, no installer, no DLL, no network access.
+- One file, about 450 KB, no installer, no DLL. No network access unless you turn on update checks (see "Updates").
 - Telex, Simple Telex and VNI. Output is Unicode.
 - Settings window with a status header (logo, mode, Vi/En switch) and four tabs (Typing, Shortcuts, General, About), in light and dark mode.
 - Tray icon: click it to switch between Vietnamese (V) and English (E), double-click it to open the settings.
 
-Status: version 0.1.3. See "Limitations" before relying on it.
+Status: version 0.1.4. See "Limitations" before relying on it.
 
 ## Use
 
@@ -62,6 +62,8 @@ All options are in the settings window and in `vibekey.ini`.
 | `pace_ms` | `0` to `20` (default 5) | Pause between the steps of a correction in paced programs |
 | `settle_ms` | `0` to `60` (default 30) | Wait after a correction before the next key is handled, in paced programs |
 | `trace` | `true`, `false` | Diagnostics: write `vibekey-trace.log` next to the settings (restart to apply). It records the keys typed in the focused program, so check it before sharing |
+| `check_updates` | `true`, `false` (default) | Look for a new release on GitHub about once a day (see "Updates"). The About tab button works either way |
+| `update_prompted` | `true`, `false` | Set once VibeKey has asked about update checks, so it does not ask again |
 
 ### Remembered mode
 
@@ -78,6 +80,19 @@ Open the macro editor from the tray menu ("Edit macros...") or from the Shortcut
 The editor keeps the comments and any lines it cannot read when it saves. Abbreviations cannot contain spaces or `:`, cannot start with `;` or `#`, and can be 32 characters long. An expansion can be 1024 characters long and there can be 4096 macros.
 
 The data is one `abbreviation:text` per line in `macros.txt`, so the file can still be edited by hand. It is reloaded when it changes.
+
+## Updates
+
+VibeKey can update itself from the releases page of the project on GitHub. It does not touch the network unless you allow it.
+
+- **Off by default.** Turn on "Check for updates daily" in the General tab (`check_updates=true`). VibeKey then looks for a new release about 30 seconds after it starts and once a day. The "Check now" button in the About tab works whatever this switch says. The first time a version with this feature starts on top of an older settings file, one tray balloon asks you to choose. It does not ask again.
+- **What is contacted.** `github.com` and the GitHub file servers it redirects to, over HTTPS (TLS 1.2 or 1.3, the Windows proxy settings are used). The request carries the program name and version (`VibeKey/0.1.4`) and nothing else.
+- **What is checked.** Every release has `update.txt` (version, file name, SHA-256 and size of the exe) and `update.txt.sig`, an Ed25519 signature of that file. VibeKey verifies the signature with the public key built into the program, builds the download address itself, and checks the size and the SHA-256 of what it downloaded. If anything does not match, nothing is installed. A version that is not newer than the running one is never installed. This is not Windows code signing: the exe itself stays unsigned.
+- **Installing.** When a newer version is found, a tray balloon, a tray menu item and the About tab tell you. Nothing is downloaded until you confirm. VibeKey then writes the new exe next to the old one, renames the old one to `vibekey.exe.old`, puts the new one in its place and restarts. If the macro editor holds unsaved changes it asks whether to save them first, and Cancel stops the restart (the new version then starts the next time you run VibeKey).
+- **After the restart.** The old process waits up to 10 seconds for the new one to show its tray window. If the new exe quits before that, the old exe is put back and started again, and the About tab says which version failed. When the new version has run for a minute with the keyboard hook active, `vibekey.exe.old` is deleted. If the new version starts but misbehaves later, close VibeKey and rename `vibekey.exe.old` back to `vibekey.exe`.
+- **Read-only folder.** If the program folder cannot be written (for example under Program Files), VibeKey cannot replace itself and offers to open the release page.
+- **First install.** Versions before 0.1.4 cannot update themselves. Download 0.1.4 once by hand; from then on the app can fetch newer releases.
+- `vibekey.update` (next to the settings) is a small marker the update leaves for the next start. It is deleted when the update is confirmed.
 
 ## Build
 
@@ -100,7 +115,8 @@ The result is `target\release\vibekey.exe`.
 - **Backspace and auto-restore.** A word edited with Backspace is still restored to the typed keys (`in`, `te`, two Backspaces, `jection` becomes `injection`). When a tone or mark survives the Backspace, VibeKey looks for which typed keys are left (up to 3 deleted keys among the last 16) and uses them only if typing them again shows exactly the text on screen; otherwise the word is left as it is. Tone keys that a later tone key replaced are dropped from the restored text (`i n j f` then `s` restores as `ins`, not `injfs`).
 - **Late `dd`.** The stroke applies only to a one-letter word, so `did` stays `did` and `ddi` gives `đi`.
 - **Telex `w`.** `how` gives `hơ`, because `hơ` is a valid word.
-- **No installer and no signed binary.** The release build is not code-signed, so SmartScreen may warn on first run.
+- **No installer and no signed binary.** The release build is not code-signed, so SmartScreen may warn on first run, and some antivirus products may distrust a program that downloads and installs its own update. The update check uses its own signature (see "Updates"), which Windows does not know about.
+- **Updates (partly tested).** Tested: version, manifest, signature, swap and rollback logic (unit tests); a real HTTPS download with a redirect from GitHub hosts; the whole flow against a local test server with debug builds (check, confirm, download, swap, restart, removal of the old exe, rollback of a new exe that quits at once, a bad signature, a wrong hash, and the macro editor asking to save before the restart); the Updates row in the About tab and the new switch in the General tab. Not tested: the tray balloon and its click, the one-time question after an upgrade, a real release (the repository must be public and the release signing key set up first), Windows 10, a FAT32 or exFAT drive, a read-only program folder, an antivirus holding the new file, a proxy.
 - **Test coverage.** The engine has 31 unit and golden tests plus a random-input consistency test (18,000 key sequences). The application was driven with automated key input (`SendKeys` into a WinForms text box) on Windows 11: Telex words, Backspace, the Ctrl+Shift switch, and that Ctrl+C and Ctrl+Shift+T do not switch. The settings window was redesigned afterwards (header, tabs, dropdown fields). Its four tabs were captured in light mode at 96 dpi in English and Vietnamese, a tab click and the opening of a dropdown menu were checked, and the layout code builds without warnings. Picking a menu item, the Vi/En header switch, keyboard navigation and scrolling were not re-checked after the redesign.
 - **Remembered mode (not tested live).** The file format and the memory rules are unit tested. The taskbar and tray window class names VibeKey skips exist on the Windows 11 build it was written on, but the focus tracking, a real tray click, the save timer and saving at logoff were not exercised. The mode is kept per executable, so Microsoft Store apps (which all run under `ApplicationFrameHost.exe`) share one mode.
 - **Not tested:** browsers, Office, terminals, games, remote desktop, elevated windows, dark mode, high-DPI scaling, multiple keyboard layouts, the tray menu, the "Start with Windows" switch, VNI and Simple Telex in a live application, and long-running stability.

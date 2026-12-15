@@ -1,13 +1,14 @@
 //! Layout and painting. One code path serves both: with `cv = None` it only
 //! measures and collects hit rectangles, with a canvas it draws as well.
 
-use super::{ABOUT_CARD_H, ABOUT_FOOT_H, ABOUT_HERO_H, ABOUT_ROWS, ABOUT_ROW_H, CARD_W, CARD_X, CONTRIBUTOR};
+use super::{ABOUT_CARD_H, ABOUT_FOOT_H, ABOUT_HERO_H, ABOUT_ROWS, ABOUT_ROW_H, ABOUT_UPDATE_H, CARD_W, CARD_X, CONTRIBUTOR};
 use super::{COPYRIGHT_YEAR, CTRL_H, CTRL_W, HEADER_H, PAD, ROW_HINT_H, ROW_H, TAB_ABOUT, TAB_GENERAL, TAB_H, TAB_W, WIDTH};
 use super::{Btn, Field, Hit, Id, Theme, Ui};
 use crate::app::app;
 use crate::config::Hotkey;
 use crate::gfx::*;
 use crate::hook;
+use crate::update::UpdateState;
 
 /// Focus ring around a control, drawn outside its box.
 fn ring(cv: &Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32) {
@@ -17,11 +18,31 @@ fn ring(cv: &Canvas, th: &Theme, x: f32, y: f32, w: f32, h: f32, r: f32) {
 impl Ui {
     /// The About card: logo, name, tagline, then version, author and license
     /// read from the build (`Cargo.toml`), so they cannot drift from the binary.
-    pub(super) fn draw_about(&self, cv: Option<&Canvas>, s: f32, y: f32, scroll: f32) {
-        let Some(cv) = cv else { return };
+    pub(super) fn draw_about(&self, cv: Option<&Canvas>, hits: &mut Vec<Hit>, hover_id: Option<(Id, Option<usize>)>, s: f32, y: f32, scroll: f32) {
+        let t = self.strs;
+        let state = app().update_state();
+        if let Some(cv) = cv {
+            self.paint_about(cv, s, y, scroll, &state);
+        }
+        // The button comes last so the card does not paint over it. It is also
+        // called when only measuring, which is what adds its hit rectangle.
+        let right = CARD_X + CARD_W - PAD;
+        let uy = y + ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32;
+        let label = match state {
+            UpdateState::Available(_) => t.btn_install,
+            UpdateState::ReadyToRestart(_) => t.menu_restart,
+            _ => t.btn_check,
+        };
+        self.draw_button(cv, hits, s, right - 108.0, uy + (ABOUT_UPDATE_H - 30.0) / 2.0, 108.0, 30.0, label, Btn::Update, hover_id, scroll);
+    }
+
+    fn paint_about(&self, cv: &Canvas, s: f32, y: f32, scroll: f32, state: &UpdateState) {
         let th = self.theme;
         let t = self.strs;
         let sy = |v: f32| (v - scroll / s) * s;
+        let (left, right) = (CARD_X + PAD, CARD_X + CARD_W - PAD);
+        let uy = y + ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32;
+
         cv.fill_round(CARD_X * s, sy(y), CARD_W * s, ABOUT_CARD_H * s, 12.0 * s, th.card);
         cv.stroke_round(CARD_X * s, sy(y), CARD_W * s, ABOUT_CARD_H * s, 12.0 * s, 1.0, th.hair);
 
@@ -36,13 +57,17 @@ impl Ui {
             (t.about_author, authors.as_str()),
             (t.about_contributor, CONTRIBUTOR),
         ];
-        let (left, right) = (CARD_X + PAD, CARD_X + CARD_W - PAD);
         for (i, (label, value)) in rows.iter().enumerate() {
             let ry = y + ABOUT_HERO_H + ABOUT_ROW_H * i as f32;
             cv.line(left * s, sy(ry), right * s, sy(ry), 1.0, th.hair);
             cv.text(label, left * s, sy(ry), 140.0 * s, ABOUT_ROW_H * s, 14.0 * s, Face::Regular, th.text, Align::Left);
             cv.text(value, (left + 150.0) * s, sy(ry), (right - left - 150.0) * s, ABOUT_ROW_H * s, 14.0 * s, Face::Regular, th.sub, Align::Right);
         }
+
+        cv.line(left * s, sy(uy), right * s, sy(uy), 1.0, th.hair);
+        cv.text(t.about_updates, left * s, sy(uy + 10.0), 140.0 * s, 22.0 * s, 14.0 * s, Face::Regular, th.text, Align::Left);
+        let status = t.update_status(state);
+        cv.text(&status, left * s, sy(uy + 34.0), (right - left - 120.0) * s, 20.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Left);
 
         let copyright = format!("\u{a9} {COPYRIGHT_YEAR} {authors}. {} License.", env!("CARGO_PKG_LICENSE"));
         cv.text(&copyright, CARD_X * s, sy(y + ABOUT_CARD_H + 14.0), CARD_W * s, 18.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Center);
@@ -133,7 +158,7 @@ impl Ui {
         // -- card with the rows of this tab
         let mut y = tab_top + TAB_H + 16.0;
         if tab == TAB_ABOUT {
-            self.draw_about(cv, s, y, scroll);
+            self.draw_about(cv, &mut hits, hover_id, s, y, scroll);
             return (y + ABOUT_CARD_H + ABOUT_FOOT_H + 16.0, hits);
         }
         let rows = self.rows_for(tab);

@@ -5,6 +5,8 @@ use crate::gfx::{Gfx, make_icon};
 use crate::hook;
 use crate::macro_editor;
 use crate::ui;
+use crate::update::{self, UpdateError, UpdateState};
+use crate::update_net;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -20,15 +22,26 @@ const WM_TRAY: u32 = WM_APP + 2;
 pub const WM_REFRESH: u32 = WM_APP + 4;
 /// Posted by a second instance: open the settings window.
 pub const WM_SHOW_SETTINGS: u32 = WM_APP + 3;
+/// Posted by the update worker when its result changed. `wParam` is 1 when an install (not a check) failed.
+pub const WM_APP_UPDATE: u32 = WM_APP + 5;
 const TIMER_MACROS: usize = 1;
 /// Fires once, `SAVE_DELAY_MS` after the last mode change, to save the state.
 const TIMER_SAVE: usize = 2;
 const SAVE_DELAY_MS: u32 = 2000;
+/// First update check 30 s after start (the start-up burst is over), then once a day.
+const TIMER_UPDATE: usize = 3;
+const UPDATE_FIRST_MS: u32 = 30_000;
+const UPDATE_EVERY_MS: u32 = 86_400_000;
+/// Fires once in the first run after an update: if the hook is still alive the
+/// new version "runs normally" and the old exe can go.
+const TIMER_HEALTHY: usize = 4;
+const HEALTHY_MS: u32 = if cfg!(debug_assertions) { 5_000 } else { 60_000 };
 const ID_TOGGLE: usize = 1;
 const ID_SETTINGS: usize = 2;
 const ID_MACROS: usize = 3;
 const ID_EXIT: usize = 4;
 const ID_RESTART: usize = 5;
+const ID_UPDATE: usize = 6;
 
 static SHELL: AtomicIsize = AtomicIsize::new(0);
 /// Set by the tray menu's Restart item. `main` checks it after the normal
@@ -54,6 +67,17 @@ struct Shell {
     icon_vn: HICON,
     icon_en: HICON,
     taskbar_created: u32,
+    /// What the balloon on screen is about, so a click goes to the right place.
+    balloon: Cell<Balloon>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Balloon {
+    None,
+    /// "Version X is available."
+    Update,
+    /// "VibeKey can check for updates." (asked once)
+    Ask,
 }
 
 /// Create the shell window and put the icon in the tray.
@@ -83,6 +107,7 @@ pub fn create() -> Option<HWND> {
             icon_vn: make_icon(size, true, &gfx),
             icon_en: make_icon(size, false, &gfx),
             taskbar_created: RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+            balloon: Cell::new(Balloon::None),
         });
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -111,9 +136,13 @@ fn shell_of<'a>(hwnd: HWND) -> Option<&'a Shell> {
     if p.is_null() { None } else { Some(unsafe { &*p }) }
 }
 
-fn tip_text() -> &'static str {
+fn tip_text() -> String {
     let t = ui::strings_for(&app().settings());
-    if hook::is_vietnamese() { t.tray_vi } else { t.tray_en }
+    let mut tip = String::from(if hook::is_vietnamese() { t.tray_vi } else { t.tray_en });
+    if matches!(app().update_state(), UpdateState::Available(_)) {
+        tip.push_str(t.tip_update);
+    }
+    tip
 }
 
 fn nid(hwnd: HWND, sh: &Shell) -> NOTIFYICONDATAW {
@@ -151,6 +180,93 @@ fn tray_remove(hwnd: HWND, sh: &Shell) {
     }
 }
 
+/// Show a balloon notification next to the tray icon. A click on it arrives as
+/// `NIN_BALLOONUSERCLICK` and is routed by `sh.balloon`.
+fn show_balloon(hwnd: HWND, sh: &Shell, kind: Balloon, text: &str) {
+    let mut n = nid(hwnd, sh);
+    n.uFlags |= NIF_INFO;
+    n.dwInfoFlags = NIIF_INFO;
+    for (i, c) in text.encode_utf16().take(n.szInfo.len() - 1).enumerate() {
+        n.szInfo[i] = c;
+    }
+    for (i, c) in "VibeKey".encode_utf16().enumerate() {
+        n.szInfoTitle[i] = c;
+    }
+    unsafe {
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
+    sh.balloon.set(kind);
+}
+
+/// Ask the user, then start the install. Used by the tray menu, the balloon and the About tab.
+pub fn confirm_update(owner: HWND) {
+    let UpdateState::Available(m) = app().update_state() else { return };
+    let t = ui::strings_for(&app().settings());
+    let text = wide(&t.ask_install.replace("{}", &m.version.to_string()));
+    let title = wide(t.ask_install_title);
+    let answer = unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) };
+    if answer == IDYES {
+        update_net::spawn_install(m);
+    }
+}
+
+/// Quit and start the exe again, unless the macro editor holds unsaved work the user wants to keep.
+fn restart_now(hwnd: HWND) {
+    if macro_editor::close_for_restart() {
+        RESTART.store(true, Ordering::Relaxed);
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
+}
+
+fn open_release_page(hwnd: HWND) {
+    unsafe {
+        ShellExecuteW(hwnd, wide("open").as_ptr(), wide(update::RELEASE_PAGE).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+    }
+}
+
+/// The update worker reported something.
+fn on_update(hwnd: HWND, sh: &Shell, install_failed: bool) {
+    tray_update(hwnd, sh);
+    let t = ui::strings_for(&app().settings());
+    let state = app().update_state();
+    match &state {
+        UpdateState::Available(m) => {
+            if app().first_notice_of(m.version) {
+                show_balloon(hwnd, sh, Balloon::Update, &t.balloon_update.replace("{}", &m.version.to_string()));
+            }
+        }
+        UpdateState::ReadyToRestart(_) => restart_now(hwnd),
+        UpdateState::Failed(e) if install_failed => unsafe {
+            if matches!(e, UpdateError::ReadOnlyFolder | UpdateError::Replace) {
+                let (text, title) = (wide(t.ask_open_page), wide(t.ask_install_title));
+                if MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES {
+                    open_release_page(hwnd);
+                }
+            } else {
+                let (text, title) = (wide(&t.update_status(&state)), wide(t.ask_install_title));
+                MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+            }
+        },
+        _ => {}
+    }
+}
+
+/// Daily timer: check when the user allowed it; otherwise ask once.
+fn on_update_timer(hwnd: HWND, sh: &Shell) {
+    let s = app().settings();
+    if s.check_updates {
+        update_net::spawn_check();
+    } else if !s.update_prompted {
+        let t = ui::strings_for(&s);
+        show_balloon(hwnd, sh, Balloon::Ask, t.balloon_ask);
+        let mut asked = s;
+        asked.update_prompted = true;
+        app().commit(asked);
+    }
+}
+
 fn toggle_mode(hwnd: HWND, sh: &Shell) {
     hook::set_vietnamese(!hook::is_vietnamese());
     tray_update(hwnd, sh);
@@ -163,6 +279,10 @@ fn show_menu(hwnd: HWND) {
         let toggle = if hook::is_vietnamese() { t.menu_toggle_vi } else { t.menu_toggle_en };
         AppendMenuW(menu, MF_STRING, ID_TOGGLE, wide(toggle).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        if let UpdateState::Available(m) = app().update_state() {
+            let label = t.menu_update.replace("{}", &m.version.to_string());
+            AppendMenuW(menu, MF_STRING, ID_UPDATE, wide(&label).as_ptr());
+        }
         AppendMenuW(menu, MF_STRING, ID_SETTINGS, wide(t.menu_settings).as_ptr());
         AppendMenuW(menu, MF_STRING, ID_MACROS, wide(t.menu_macros).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -182,10 +302,8 @@ fn show_menu(hwnd: HWND) {
             }
             ID_SETTINGS => ui::show(),
             ID_MACROS => macro_editor::show(),
-            ID_RESTART => {
-                RESTART.store(true, Ordering::Relaxed);
-                DestroyWindow(hwnd);
-            }
+            ID_UPDATE => confirm_update(hwnd),
+            ID_RESTART => restart_now(hwnd),
             ID_EXIT => {
                 DestroyWindow(hwnd);
             }
@@ -232,6 +350,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_CREATE => {
                 tray_add(hwnd, sh);
                 SetTimer(hwnd, TIMER_MACROS, 3000, None);
+                SetTimer(hwnd, TIMER_UPDATE, UPDATE_FIRST_MS, None);
+                if app().post_update() {
+                    SetTimer(hwnd, TIMER_HEALTHY, HEALTHY_MS, None);
+                }
                 0
             }
             WM_TRAY => {
@@ -252,6 +374,11 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         ui::show();
                     }
                     WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                    NIN_BALLOONUSERCLICK => match sh.balloon.replace(Balloon::None) {
+                        Balloon::Update => confirm_update(hwnd),
+                        Balloon::Ask => ui::show_general(),
+                        Balloon::None => {}
+                    },
                     _ => {}
                 }
                 0
@@ -268,6 +395,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 ui::show();
                 0
             }
+            WM_APP_UPDATE => {
+                on_update(hwnd, sh, wp == 1);
+                0
+            }
             // Logoff or shutdown ends the process without a normal exit, so
             // save the mode now (the last 2 s of changes would be lost).
             WM_ENDSESSION => {
@@ -279,6 +410,18 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_TIMER => {
                 match wp {
                     TIMER_MACROS => app().refresh_macros_if_changed(),
+                    TIMER_UPDATE => {
+                        SetTimer(hwnd, TIMER_UPDATE, UPDATE_EVERY_MS, None);
+                        on_update_timer(hwnd, sh);
+                    }
+                    TIMER_HEALTHY => {
+                        KillTimer(hwnd, TIMER_HEALTHY);
+                        // Up for a while with the keyboard hook still running: the update is good.
+                        if app().hook_alive() {
+                            update::confirm_healthy(app().exe_path(), &app().marker_path());
+                            app().set_post_update(false);
+                        }
+                    }
                     TIMER_SAVE => {
                         KillTimer(hwnd, TIMER_SAVE);
                         app().save_state();
@@ -290,6 +433,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_MACROS);
                 KillTimer(hwnd, TIMER_SAVE);
+                KillTimer(hwnd, TIMER_UPDATE);
+                KillTimer(hwnd, TIMER_HEALTHY);
                 tray_remove(hwnd, sh);
                 PostQuitMessage(0);
                 0

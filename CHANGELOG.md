@@ -5,13 +5,32 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.4] - Dec 15, 2026
+
 ### Added
 
 - "Restart" item in the tray menu, next to Exit. It saves the state, quits, and starts the exe again.
+- Optional update check (General tab, off by default, asked once) and a "Check now" button in the About tab. A newer
+  release is announced by a tray balloon, a tray menu item and the About tab. Nothing is downloaded until you confirm.
+- One-click update from GitHub Releases. The release workflow publishes `update.txt` (version, file name, SHA-256, size)
+  and `update.txt.sig` (Ed25519 signature). VibeKey verifies the signature, the size and the SHA-256, swaps the exe in
+  place (the old one becomes `vibekey.exe.old`) and restarts. If the new exe quits within 10 seconds of the restart,
+  the old one is restored automatically. `vibekey.exe.old` is deleted after the new version has run for a minute with
+  the keyboard hook active.
+- The release workflow refuses a tag that differs from the version in `Cargo.toml`, and fails when the signing secret
+  `UPDATE_SIGNING_KEY` is missing.
+- Settings keys `check_updates` and `update_prompted`.
+- New dependency `ed25519-compact` (update signature check only). The exe grows by about 41 KB.
+- Versions before 0.1.4 have no updater. Install 0.1.4 by hand once; later releases can be installed from inside the app.
 
 ### Changed
 
 - The Vietnamese icon is a plain white V on red. The yellow tone mark above the V is gone, and the V is centred like the E.
+
+### Fixed
+
+- The tray "Restart" item and the update restart now offer to save unsaved changes in the macro editor first, and
+  Cancel keeps VibeKey running.
 
 ## [0.1.3] - Dec 15, 2026
 
@@ -84,6 +103,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.4]: https://github.com/phongdckz/VibeKey/compare/0.1.3...0.1.4
 [0.1.3]: https://github.com/phongdckz/VibeKey/compare/0.1.2...0.1.3
 [0.1.2]: https://github.com/phongdckz/VibeKey/compare/0.1.1...0.1.2
 [0.1.1]: https://github.com/phongdckz/VibeKey/compare/4fc9580...v0.1.1

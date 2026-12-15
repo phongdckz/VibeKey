@@ -53,6 +53,10 @@ pub struct Settings {
     pub trace: bool,
     /// Lower-case executable names where VibeKey stays out of the way.
     pub excluded_apps: Vec<String>,
+    /// Look for a new release on GitHub about once a day. Off until the user turns it on.
+    pub check_updates: bool,
+    /// The user has been told about the update check once (or touched the switch).
+    pub update_prompted: bool,
 }
 
 impl Default for Settings {
@@ -70,6 +74,8 @@ impl Default for Settings {
             settle_ms: 30,
             trace: false,
             excluded_apps: Vec::new(),
+            check_updates: false,
+            update_prompted: false,
         }
     }
 }
@@ -137,6 +143,8 @@ impl Settings {
                 "pace_ms" => set_ms(&mut s.pace_ms, v, MAX_PACE_MS),
                 "settle_ms" => set_ms(&mut s.settle_ms, v, MAX_SETTLE_MS),
                 "trace" => set(&mut s.trace, v),
+                "check_updates" => set(&mut s.check_updates, v),
+                "update_prompted" => set(&mut s.update_prompted, v),
                 _ => {}
             }
         }
@@ -168,7 +176,12 @@ impl Settings {
              pace_ms={}\n\
              settle_ms={}\n\
              ; Diagnostics: log every key and correction to vibekey-trace.log (restart to apply).\n\
-             trace={}\n",
+             trace={}\n\
+             ; Updates: contact github.com about once a day to look for a new release (off by default).\n\
+             ; The Check now button in the About tab works whatever this is set to.\n\
+             check_updates={}\n\
+             ; Set to true once the program has asked you about update checks.\n\
+             update_prompted={}\n",
             match e.method {
                 InputMethod::Telex => "telex",
                 InputMethod::SimpleTelex => "simple_telex",
@@ -200,6 +213,8 @@ impl Settings {
             self.pace_ms,
             self.settle_ms,
             b(self.trace),
+            b(self.check_updates),
+            b(self.update_prompted),
         )
     }
 }
@@ -229,7 +244,7 @@ pub struct Paths {
     pub portable: bool,
 }
 
-fn dir_is_writable(dir: &Path) -> bool {
+pub(crate) fn dir_is_writable(dir: &Path) -> bool {
     let probe = dir.join(format!(".vibekey-probe-{}", std::process::id()));
     match std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) {
         Ok(_) => {
@@ -347,6 +362,8 @@ mod tests {
         s.settle_ms = 0;
         s.trace = true;
         s.excluded_apps = vec!["game.exe".into(), "code.exe".into()];
+        s.check_updates = true;
+        s.update_prompted = true;
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 

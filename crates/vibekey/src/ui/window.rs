@@ -1,11 +1,12 @@
 //! The Win32 side: window class, creation, sizing and the message loop.
 
 use super::theme::{Theme, apply_frame_theme, strings_for, system_is_dark};
-use super::{Id, TABS, Ui, WIDTH, WM_OPEN_MENU, wide};
+use super::{Id, TAB_GENERAL, TABS, Ui, WIDTH, WM_OPEN_MENU, WM_UPDATE_ACTION, wide};
 use crate::app::app;
 use crate::autostart;
 use crate::gfx::*;
 use crate::hook;
+use crate::update::UpdateState;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -45,6 +46,21 @@ unsafe fn popup(hwnd: HWND, items: &[&str], current: usize, x: i32, y: i32) -> O
         DestroyMenu(menu);
         PostMessageW(hwnd, WM_NULL, 0, 0);
         (cmd > 0).then(|| cmd as usize - 1)
+    }
+}
+
+/// Show the settings window on the General tab (where the update switch is).
+pub fn show_general() {
+    show();
+    unsafe {
+        let w = WINDOW.load(Ordering::Relaxed) as HWND;
+        if w.is_null() {
+            return;
+        }
+        if let Some(ui) = ui_of(w) {
+            ui.set_tab(TAB_GENERAL);
+            InvalidateRect(w, std::ptr::null(), 0);
+        }
     }
 }
 
@@ -94,6 +110,7 @@ pub fn show() {
             scroll: 0.0,
             content_h: 0.0,
             tracking: false,
+            update_tag: u32::MAX,
         });
         let title = wide(&format!("VibeKey - {}", ui.strs.menu_settings.trim_end_matches('.')));
         let ptr = Box::into_raw(ui);
@@ -200,6 +217,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         set_icons(hwnd, &ui.gfx, vi);
                         InvalidateRect(hwnd, std::ptr::null(), 0);
                     }
+                    // The update worker changed something the About tab shows.
+                    let tag = app().update_state().tag();
+                    if tag != ui.update_tag {
+                        ui.update_tag = tag;
+                        InvalidateRect(hwnd, std::ptr::null(), 0);
+                    }
                 }
                 0
             }
@@ -282,6 +305,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         ui.focus = Some(id);
                         ui.activate(id, seg);
                     }
+                }
+                0
+            }
+            WM_UPDATE_ACTION => {
+                // Do not touch `ui` here: the confirm box pumps messages and this window repaints meanwhile.
+                match app().update_state() {
+                    UpdateState::Available(_) => crate::shell::confirm_update(hwnd),
+                    UpdateState::ReadyToRestart(_) => {
+                        PostMessageW(crate::shell::window(), crate::shell::WM_APP_UPDATE, 0, 0);
+                    }
+                    _ => crate::update_net::spawn_check(),
                 }
                 0
             }

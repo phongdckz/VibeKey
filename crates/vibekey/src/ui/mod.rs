@@ -17,7 +17,7 @@ mod paint;
 mod theme;
 mod window;
 
-pub use window::show;
+pub use window::{show, show_general};
 pub(crate) use theme::{Theme, apply_frame_theme, strings_for, system_is_dark};
 
 use crate::config::Settings;
@@ -28,6 +28,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 /// Posted to open a dropdown after the click handler has returned.
 const WM_OPEN_MENU: u32 = WM_APP + 20;
+/// Posted by the About tab button; handled after the click handler has returned,
+/// because the confirm box runs its own message loop.
+const WM_UPDATE_ACTION: u32 = WM_APP + 21;
 
 // Logical sizes (96 dpi).
 const WIDTH: f32 = 500.0;
@@ -48,8 +51,10 @@ const TAB_ABOUT: usize = 3;
 const ABOUT_HERO_H: f32 = 120.0;
 const ABOUT_ROW_H: f32 = 48.0;
 const ABOUT_ROWS: usize = 3;
+/// The Updates row under them is taller: label, a status line and a button.
+const ABOUT_UPDATE_H: f32 = 64.0;
 /// Height of the About card, and of the copyright line under it.
-const ABOUT_CARD_H: f32 = ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32;
+const ABOUT_CARD_H: f32 = ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32 + ABOUT_UPDATE_H;
 const ABOUT_FOOT_H: f32 = 14.0 + 18.0;
 /// Shown in the About tab. Version, author and license come from `Cargo.toml`.
 const COPYRIGHT_YEAR: &str = "2026";
@@ -74,12 +79,15 @@ enum Field {
     AppMode,
     Autostart,
     Language,
+    UpdateCheck,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Btn {
     EditMacros,
     OpenFolder,
+    /// About tab: check now, or install the update that was found.
+    Update,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -121,4 +129,6 @@ struct Ui {
     scroll: f32,
     content_h: f32,
     tracking: bool,
+    /// `UpdateState::tag` last drawn, to repaint when the update state changes.
+    update_tag: u32,
 }

@@ -91,6 +91,11 @@ impl HookHandle {
         post_thread(WM_HOOK_RELOAD);
     }
 
+    /// True while the hook thread is running (it ends only on shutdown or a failure).
+    pub fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
     pub fn shutdown(mut self) {
         post_thread(WM_HOOK_QUIT);
         if let Some(t) = self.thread.take() {

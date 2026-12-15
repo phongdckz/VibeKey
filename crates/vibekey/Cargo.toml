@@ -10,6 +10,8 @@ build = "build.rs"
 
 [dependencies]
 vibekey-engine = { path = "../vibekey-engine" }
+# Signature check for updates only. Default features off: no random, no std extras; LTO drops the unused signing code.
+ed25519-compact = { version = "2.6", default-features = false, features = ["opt_size"] }
 
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
@@ -19,7 +21,9 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_GdiPlus",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
     "Win32_System_Threading",
