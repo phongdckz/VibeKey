@@ -204,7 +204,7 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vibekey"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ed25519-compact",
  "embed-resource",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "vibekey-engine"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "vswhom"

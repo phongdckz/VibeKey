@@ -5,6 +5,16 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.6] - Dec 15, 2026
+
+### Changed
+
+- Internal refactor with no change in behaviour: long functions are split into named steps and duplicated helpers are
+  merged. The exe is about 3.5 KB smaller.
+- Typing is a little faster (about 5 to 10% in the engine benchmark): a key that needs no correction no longer compares
+  the whole word on screen.
+- `.gitignore` now excludes `*.pem`, so the update signing key cannot be committed by accident.
+
 ## [0.1.5] - Dec 15, 2026
 
 ### Changed
@@ -109,6 +119,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.6]: https://github.com/phongdckz/VibeKey/compare/0.1.5...0.1.6
 [0.1.5]: https://github.com/phongdckz/VibeKey/compare/0.1.4...0.1.5
 [0.1.4]: https://github.com/phongdckz/VibeKey/compare/0.1.3...0.1.4
 [0.1.3]: https://github.com/phongdckz/VibeKey/compare/0.1.2...0.1.3

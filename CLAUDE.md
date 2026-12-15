@@ -8,7 +8,7 @@ About tab, so the file list there is incomplete). User-facing behaviour and sett
 
 A small, portable Vietnamese keyboard for Windows, written in Rust. One exe (about 450 KB), no installer, no network unless the user turns on the update
 check, no runtime dependency except `windows-sys` and one small signature crate (`ed25519-compact`, update check only). Telex, Simple Telex and VNI; Unicode output only. Tray icon, a settings
-window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.5 (see `Cargo.toml`).
+window, a macro (abbreviation) editor. MIT licence, author Phong Cao Do. Version 0.1.6 (see `Cargo.toml`).
 
 ## Workspace
 
