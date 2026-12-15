@@ -26,7 +26,7 @@ jobs:
           fi
 
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       # The in-app updater compares the version built into the exe with the
       # version in update.txt. If they disagree, every install would be offered
