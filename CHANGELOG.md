@@ -3,7 +3,7 @@
 All notable changes to VibeKey. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/). Dates are written as MMM D, YYYY.
 
-## [Unreleased]
+## [0.1.2] - Dec 15, 2026
 
 ### Changed
 
@@ -66,5 +66,6 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.2]: https://github.com/phongdckz/VibeKey/compare/0.1.1...0.1.2
 [0.1.1]: https://github.com/phongdckz/VibeKey/compare/4fc9580...v0.1.1
 [0.1.0]: https://github.com/phongdckz/VibeKey/commit/b08353e
