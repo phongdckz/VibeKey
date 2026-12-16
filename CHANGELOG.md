@@ -5,6 +5,20 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.8] - Dec 16, 2026
+
+### Added
+
+- A "Diagnostic log" switch in the General tab. It starts and stops `vibekey-trace.log` at once, with no restart. The
+  file is cleared when the app starts and appended to when the switch is turned off and on again. At 8 MiB the log stops
+  (the newest lines are dropped, the file ends with a note), the switch shows as off, and one click starts a fresh file.
+  The log records the keys typed in the focused program, so keep it private. `trace=true` in `vibekey.ini` still works.
+
+### Changed
+
+- The "Check now" button in the About tab is greyed out for 30 s after a check, so repeated clicks do not each send a
+  request to GitHub.
+
 ## [0.1.7] - Dec 16, 2026
 
 ### Changed
@@ -128,6 +142,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.8]: https://github.com/phongdckz/VibeKey/compare/0.1.7...0.1.8
 [0.1.7]: https://github.com/phongdckz/VibeKey/compare/0.1.6...0.1.7
 [0.1.6]: https://github.com/phongdckz/VibeKey/compare/0.1.5...0.1.6
 [0.1.5]: https://github.com/phongdckz/VibeKey/compare/0.1.4...0.1.5

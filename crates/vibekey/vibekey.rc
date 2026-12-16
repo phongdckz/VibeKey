@@ -5,8 +5,8 @@
 1 24 "vibekey.manifest"
 
 1 VERSIONINFO
-FILEVERSION 0,1,7,0
-PRODUCTVERSION 0,1,7,0
+FILEVERSION 0,1,8,0
+PRODUCTVERSION 0,1,8,0
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -18,12 +18,12 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "VibeKey Vietnamese keyboard"
-            VALUE "FileVersion", "0.1.7"
+            VALUE "FileVersion", "0.1.8"
             VALUE "InternalName", "vibekey"
             VALUE "LegalCopyright", "Copyright (c) 2026 Phong Cao Do. MIT License"
             VALUE "OriginalFilename", "vibekey.exe"
             VALUE "ProductName", "VibeKey"
-            VALUE "ProductVersion", "0.1.7"
+            VALUE "ProductVersion", "0.1.8"
         END
     END
     BLOCK "VarFileInfo"
