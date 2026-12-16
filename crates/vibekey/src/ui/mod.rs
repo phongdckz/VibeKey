@@ -77,6 +77,7 @@ enum Field {
     Autostart,
     Language,
     UpdateCheck,
+    Trace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

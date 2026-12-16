@@ -36,7 +36,7 @@ crates/vibekey/                  Windows app (windows-sys + ed25519-compact; all
     window.rs                      window class, show(), sizing, wnd_proc
   src/update.rs                  PURE update logic: Version, signed Manifest, marker file, swap_in / rollback (tested)
   src/update_net.rs              WinHTTP GET, BCrypt SHA-256, update worker threads, watch_new_instance (all update `unsafe`)
-  src/trace.rs                   opt-in diagnostic log (trace=true), written by its own thread, never from the hook
+  src/trace.rs                   opt-in diagnostic log (trace=true or the General tab switch, start/stop at run time via `App::sync_trace`), written by its own thread, never from the hook
   src/state.rs                   ModeMemory: last mode + per-program mode, vibekey.state text (pure, tested)
   src/macro_editor.rs            macro editor window "VibeKeyMacros", NATIVE controls (list view + edits)
   src/macro_file.rs              macros.txt as a line model that keeps comments and unreadable lines (pure, testable)

@@ -6,6 +6,7 @@ use crate::app::app;
 use crate::autostart;
 use crate::config::{Hotkey, Language};
 use crate::hook;
+use crate::trace;
 use vibekey_engine::{InputMethod, ToneStyle};
 use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -80,6 +81,8 @@ impl Ui {
             Field::AppMode => self.s.remember_app_mode,
             Field::Autostart => self.autostart,
             Field::UpdateCheck => self.s.check_updates,
+            // A log that stopped at its size limit shows as off; one click starts a fresh log.
+            Field::Trace => self.s.trace && !trace::capped(),
             _ => false,
         }
     }
@@ -94,6 +97,15 @@ impl Ui {
             Field::UpdateCheck => {
                 self.s.check_updates ^= true;
                 self.s.update_prompted = true;
+            }
+            Field::Trace => {
+                if trace::capped() {
+                    // Clear the limit; the commit that follows starts a fresh log.
+                    trace::stop();
+                    self.s.trace = true;
+                } else {
+                    self.s.trace ^= true;
+                }
             }
             Field::Autostart => {
                 let want = !self.autostart;
@@ -141,6 +153,7 @@ impl Ui {
                 (Field::Autostart, t.start_with_windows, t.start_with_windows_hint),
                 (Field::Language, t.language, ""),
                 (Field::UpdateCheck, t.update_check, t.update_check_hint),
+                (Field::Trace, t.trace, t.trace_hint),
             ],
             _ => vec![],
         }

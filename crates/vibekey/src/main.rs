@@ -63,19 +63,9 @@ fn main() {
     // Start in the mode of the last run (English on the very first start).
     // A program with its own remembered mode takes over once it has focus.
     let (last_mode, memory) = paths.load_mode_memory();
-    if settings.trace {
-        trace::init(
-            &paths.dir.join("vibekey-trace.log"),
-            &format!(
-                "; VibeKey trace. It contains the keys typed in the focused program: do not share it unless you are sure.\n; version {} paced_apps={:?} pace_ms={} settle_ms={}\n; columns: ms since start, event\n",
-                env!("CARGO_PKG_VERSION"),
-                settings.paced_apps,
-                settings.pace_ms,
-                settings.settle_ms
-            ),
-        );
-    }
     let app = app::init(paths, exe_path, settings.clone(), memory);
+    // The first start of a run clears the log; the Diagnostic log toggle can switch it later.
+    app.sync_trace(&settings);
     read_update_marker(app);
 
     let Some(_gdiplus) = gfx::Startup::new() else {

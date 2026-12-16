@@ -61,7 +61,7 @@ All options are in the settings window and in `vibekey.ini`.
 | `paced_apps` | `notepad.exe` (default) | Programs that mix up corrections VibeKey sends (Windows 11 Notepad). For these, ASCII letters, digits and space are sent as real key events, and every Unicode character is sent on its own after a pause. Empty turns it off. Not in the settings window |
 | `pace_ms` | `0` to `20` (default 5) | Pause between the steps of a correction in paced programs |
 | `settle_ms` | `0` to `60` (default 30) | Wait after a correction before the next key is handled, in paced programs |
-| `trace` | `true`, `false` | Diagnostics: write `vibekey-trace.log` next to the settings (restart to apply). It records the keys typed in the focused program, so check it before sharing |
+| `trace` | `true`, `false` | Diagnostics: write `vibekey-trace.log` next to the settings. Also the "Diagnostic log" switch in the General tab, which takes effect at once (no restart); the file is cleared at app start and appended to when the switch is turned off and on again. At 8 MiB the log stops (newest lines are dropped, the file ends with a note) and the switch shows as off; one click starts a fresh file. It records the keys typed in the focused program, so check it before sharing |
 | `check_updates` | `true`, `false` (default) | Look for a new release on GitHub about once a day (see "Updates"). The About tab button works either way |
 | `update_prompted` | `true`, `false` | Set once VibeKey has asked about update checks, so it does not ask again |
 

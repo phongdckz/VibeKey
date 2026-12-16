@@ -177,7 +177,7 @@ impl Settings {
              paced_apps={}\n\
              pace_ms={}\n\
              settle_ms={}\n\
-             ; Diagnostics: log every key and correction to vibekey-trace.log (restart to apply).\n\
+             ; Diagnostics: log every key and correction to vibekey-trace.log (also the Diagnostic log switch in Settings).\n\
              trace={}\n\
              ; Updates: contact github.com about once a day to look for a new release (off by default).\n\
              ; The Check now button in the About tab works whatever this is set to.\n\

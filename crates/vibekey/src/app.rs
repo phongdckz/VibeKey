@@ -3,6 +3,7 @@
 use crate::config::{Paths, Settings, write_atomic};
 use crate::hook::{self, HookHandle};
 use crate::state::ModeMemory;
+use crate::trace;
 use crate::update::{MARKER_NAME, UpdateState, Version};
 use crate::util::lock;
 use std::path::{Path, PathBuf};
@@ -165,7 +166,33 @@ impl App {
     pub fn commit(&self, s: Settings) {
         *lock(&self.settings) = s.clone();
         let _ = self.paths.save_settings(&s);
+        self.sync_trace(&s);
         self.reload_hook(s);
+    }
+
+    /// Start or stop the diagnostic log so it matches `s.trace`. Safe to call
+    /// often; it does nothing when the log is already in the wanted state. A log
+    /// that stopped at its size limit stays stopped while `s.trace` stays true
+    /// (the Diagnostic log switch shows it as off; see `Ui::toggle_get`).
+    /// Not for the hook thread (stopping waits for the writer thread).
+    pub fn sync_trace(&self, s: &Settings) {
+        if s.trace == (trace::enabled() || trace::capped()) {
+            return;
+        }
+        if s.trace {
+            trace::start(
+                &self.paths.dir.join("vibekey-trace.log"),
+                &format!(
+                    "; VibeKey trace. It contains the keys typed in the focused program: do not share it unless you are sure.\n; version {} paced_apps={:?} pace_ms={} settle_ms={}\n; columns: ms since this trace started, event\n",
+                    env!("CARGO_PKG_VERSION"),
+                    s.paced_apps,
+                    s.pace_ms,
+                    s.settle_ms
+                ),
+            );
+        } else {
+            trace::stop();
+        }
     }
 
     /// Hand `s` and a fresh read of the macro file to the hook thread, if it runs.
