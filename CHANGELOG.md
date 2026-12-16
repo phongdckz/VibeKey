@@ -5,6 +5,15 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.7] - Dec 16, 2026
+
+### Changed
+
+- The stroke key can now be typed after the rest of the word, like the other marks. With "Free marking" on, `dud` gives
+  `đu` and `duowcjd` gives `được` (VNI: `du9`, `duo7c59`). The word must still be a valid syllable, so `dead` and
+  `band` are left alone. Side effect: `did` now gives `đi`; turn "Free marking" off to keep the old behaviour.
+- Undoing the stroke still works only right after the first `d` (`ddd` gives `dd`).
+
 ## [0.1.6] - Dec 15, 2026
 
 ### Changed
@@ -119,6 +128,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.7]: https://github.com/phongdckz/VibeKey/compare/0.1.6...0.1.7
 [0.1.6]: https://github.com/phongdckz/VibeKey/compare/0.1.5...0.1.6
 [0.1.5]: https://github.com/phongdckz/VibeKey/compare/0.1.4...0.1.5
 [0.1.4]: https://github.com/phongdckz/VibeKey/compare/0.1.3...0.1.4
