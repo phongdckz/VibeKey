@@ -83,7 +83,7 @@ impl Word {
                 Op::Tone(t) => self.apply_tone(t, cfg),
                 Op::Roof(t) => self.apply_roof(t, cfg),
                 Op::Hook(k) => self.apply_hook(k, c, cfg),
-                Op::Stroke => self.apply_stroke(),
+                Op::Stroke => self.apply_stroke(cfg),
                 Op::Insert(l) => self.insert(l, cfg),
                 Op::None => Outcome::NotApplicable,
             }
@@ -259,20 +259,36 @@ impl Word {
         }
     }
 
-    /// `dd` -> đ. Only the first letter can take the bar, and only when the
-    /// second `d` is typed right after it (so `did` stays `did`).
-    pub fn apply_stroke(&mut self) -> Outcome {
-        if self.letters.len() != 1 || self.letters[0].base != 'd' {
+    /// `dd` -> đ. Only the first letter can take the bar. Typed right after
+    /// it, the key always applies. Typed later (`dud` -> đu, `duowcjd` ->
+    /// được) it applies only with `free_marking`, and only when the word is
+    /// still a valid syllable (so `dead` stays `dead`). Vietnamese has no
+    /// final `d`, so the key cannot be a plain letter there anyway.
+    ///
+    /// Undoing is only done right after the letter: a later key after `đ...`
+    /// is a plain character, otherwise `ddud` would silently drop the bar.
+    pub fn apply_stroke(&mut self, cfg: &Config) -> Outcome {
+        let adjacent = self.letters.len() == 1;
+        let Some(first) = self.letters.first().copied() else {
+            return Outcome::NotApplicable;
+        };
+        if first.base != 'd' || (!adjacent && !cfg.free_marking) {
             return Outcome::NotApplicable;
         }
-        let l = &mut self.letters[0];
-        match l.mark {
-            Mark::None => {
-                l.mark = Mark::Stroke;
+        match first.mark {
+            Mark::None if adjacent => {
+                self.letters[0].mark = Mark::Stroke;
                 Outcome::Applied
             }
-            Mark::Stroke => {
-                l.mark = Mark::None;
+            Mark::None => {
+                if self.try_edit(cfg, &[(0, Letter { mark: Mark::Stroke, ..first })], None) {
+                    Outcome::Applied
+                } else {
+                    Outcome::NotApplicable
+                }
+            }
+            Mark::Stroke if adjacent => {
+                self.letters[0].mark = Mark::None;
                 Outcome::Undone
             }
             _ => Outcome::NotApplicable,

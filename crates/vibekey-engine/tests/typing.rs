@@ -145,6 +145,40 @@ fn telex_free_marking_and_order() {
 }
 
 #[test]
+fn telex_distant_stroke() {
+    check(
+        &telex(),
+        &[
+            // The stroke key can come after the rest of the word.
+            ("ddu", "đu"),
+            ("dud", "đu"),
+            ("dduowcj", "được"),
+            ("duowcjd", "được"),
+            ("duwowcjd", "được"),
+            ("duocwjd", "được"),
+            ("dungd", "đung"),
+            ("Dud", "Đu"),
+            ("DUD", "ĐU"),
+            ("Duowcjd", "Được"),
+            // Undo works right after the letter, not at a distance.
+            ("dudd", "đud"),
+            ("ddd", "dd"),
+            // The word is not Vietnamese with a stroke: the key stays a letter.
+            ("dead ", "dead "),
+            ("bad ", "bad "),
+            ("band ", "band "),
+            // Only a leading d takes the bar.
+            ("udd", "udd"),
+        ],
+    );
+    let strict = Config {
+        free_marking: false,
+        ..Config::default()
+    };
+    check(&strict, &[("ddu", "đu"), ("dud ", "dud "), ("duowcjd ", "duowcjd ")]);
+}
+
+#[test]
 fn telex_undo() {
     check(
         &telex(),
@@ -258,6 +292,9 @@ fn vni() {
             ("o7", "ơ"),
             ("u7", "ư"),
             ("d9", "đ"),
+            ("du9", "đu"),
+            ("duo7c59", "được"),
+            ("a9", "a9"),
             ("hoa2", "hòa"),
             ("toa1n", "toán"),
             ("a11", "a1"),
