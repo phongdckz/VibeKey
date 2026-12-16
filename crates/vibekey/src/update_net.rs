@@ -173,6 +173,10 @@ fn post_to_shell(install_failed: bool) {
 
 fn finish(state: UpdateState, install: bool) {
     let failed = install && matches!(state, UpdateState::Failed(_));
+    if !install {
+        // Any finished check (nothing new, found, failed) starts the cooldown.
+        app().note_check_done();
+    }
     app().set_update_state(state);
     app().end_update();
     post_to_shell(failed);
@@ -211,9 +215,10 @@ fn run(name: &str, install: bool, work: Box<dyn FnOnce() -> UpdateState + Send>)
     }
 }
 
-/// Look for a newer release on a background thread.
+/// Look for a newer release on a background thread. Refused for a short time
+/// after a check ended, whoever asks (button, timer, keyboard).
 pub fn spawn_check() {
-    if !begin(UpdateState::Checking) {
+    if app().check_cooling_down() || !begin(UpdateState::Checking) {
         return;
     }
     run("vibekey-update-check", false, Box::new(|| match check_once() {

@@ -10,7 +10,16 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// After a check ends (any result), another check is refused for this long
+/// (the About button is greyed out), so the button cannot hammer GitHub.
+pub const CHECK_COOLDOWN: Duration = Duration::from_secs(30);
+
+/// True while a check that ended at `finished` is still inside `CHECK_COOLDOWN`.
+pub fn cooling_down(finished: Option<Instant>, now: Instant) -> bool {
+    finished.is_some_and(|t| now.saturating_duration_since(t) < CHECK_COOLDOWN)
+}
 
 /// Releases page of the project. Every address below is built from it.
 pub const BASE: &str = "https://github.com/phongdckz/VibeKey/releases";
@@ -350,6 +359,17 @@ mod tests {
 
     fn key() -> [u8; 32] {
         unhex(TEST_PUB).try_into().unwrap()
+    }
+
+    #[test]
+    fn cooldown_window() {
+        let t0 = Instant::now();
+        assert!(!cooling_down(None, t0));
+        assert!(cooling_down(Some(t0), t0));
+        assert!(cooling_down(Some(t0), t0 + CHECK_COOLDOWN - Duration::from_millis(1)));
+        assert!(!cooling_down(Some(t0), t0 + CHECK_COOLDOWN));
+        // A clock reading older than the stamp must not panic or count as expired.
+        assert!(cooling_down(Some(t0 + Duration::from_secs(5)), t0));
     }
 
     struct TempDir(PathBuf);

@@ -133,6 +133,6 @@ struct Ui {
     scroll: f32,
     content_h: f32,
     tracking: bool,
-    /// `UpdateState::tag` last drawn, to repaint when the update state changes.
-    update_tag: u32,
+    /// `UpdateState::tag` and the check cooldown last drawn, to repaint when either changes.
+    update_tag: (u32, bool),
 }

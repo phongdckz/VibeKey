@@ -53,12 +53,14 @@ impl Ui {
         // called when only measuring, which is what adds its hit rectangle.
         let right = CARD_X + CARD_W - PAD;
         let uy = y + ABOUT_HERO_H + ABOUT_ROW_H * ABOUT_ROWS as f32;
-        let label = match state {
-            UpdateState::Available(_) => t.btn_install,
-            UpdateState::ReadyToRestart(_) => t.menu_restart,
-            _ => t.btn_check,
+        let (label, enabled) = match state {
+            UpdateState::Available(_) => (t.btn_install, true),
+            UpdateState::ReadyToRestart(_) => (t.menu_restart, true),
+            // "Check now" is off while a worker runs and for a short time after a check ended.
+            UpdateState::Checking | UpdateState::Downloading => (t.btn_check, false),
+            _ => (t.btn_check, !app().check_cooling_down()),
         };
-        self.draw_button(cv, hits, f, right - 108.0, uy + (ABOUT_UPDATE_H - 30.0) / 2.0, 108.0, 30.0, label, Btn::Update);
+        self.draw_button(cv, hits, f, right - 108.0, uy + (ABOUT_UPDATE_H - 30.0) / 2.0, 108.0, 30.0, label, Btn::Update, enabled);
     }
 
     fn paint_about(&self, cv: &Canvas, f: Frame, y: f32, state: &UpdateState) {
@@ -136,7 +138,7 @@ impl Ui {
                 let note = if app().paths.portable { t.footer_portable } else { t.footer_appdata };
                 cv.text(note, (CARD_X + 4.0) * s, f.sy(y), 330.0 * s, 32.0 * s, 12.0 * s, Face::Regular, th.sub, Align::Left);
             }
-            self.draw_button(cv, &mut hits, f, CARD_X + CARD_W - 120.0, y + 1.0, 120.0, 30.0, t.open_folder, Btn::OpenFolder);
+            self.draw_button(cv, &mut hits, f, CARD_X + CARD_W - 120.0, y + 1.0, 120.0, 30.0, t.open_folder, Btn::OpenFolder, true);
             y += 32.0 + 16.0;
         }
         (y, hits)
@@ -302,25 +304,29 @@ impl Ui {
             // The whole row label area also toggles.
             hits.push(Hit::scaled(s, left, y, tx - left - 8.0, rh, Id::F(field), None));
             if field == Field::Macros {
-                self.draw_button(cv, hits, f, tx - 12.0 - 72.0, y + (rh - 30.0) / 2.0, 72.0, 30.0, self.strs.edit_macros, Btn::EditMacros);
+                self.draw_button(cv, hits, f, tx - 12.0 - 72.0, y + (rh - 30.0) / 2.0, 72.0, 30.0, self.strs.edit_macros, Btn::EditMacros, true);
             }
         }
     }
 
+    /// A disabled button is drawn dimmed and gets no hit rectangle, so it can be
+    /// neither clicked nor reached with Tab.
     #[allow(clippy::too_many_arguments)]
-    fn draw_button(&self, cv: Option<&Canvas>, hits: &mut Vec<Hit>, f: Frame, x: f32, y: f32, w: f32, h: f32, label: &str, id: Btn) {
+    fn draw_button(&self, cv: Option<&Canvas>, hits: &mut Vec<Hit>, f: Frame, x: f32, y: f32, w: f32, h: f32, label: &str, id: Btn, enabled: bool) {
         let (th, s) = (&self.theme, f.s);
         if let Some(cv) = cv {
             cv.fill_round(x * s, f.sy(y), w * s, h * s, 8.0 * s, th.card);
-            if f.hovers(Id::B(id)) {
+            if enabled && f.hovers(Id::B(id)) {
                 cv.fill_round(x * s, f.sy(y), w * s, h * s, 8.0 * s, th.hover);
             }
-            cv.stroke_round(x * s, f.sy(y), w * s, h * s, 8.0 * s, 1.0, th.field);
-            cv.text(label, x * s, f.sy(y), w * s, h * s, 13.0 * s, Face::Regular, th.text, Align::Center);
-            if self.focused(Id::B(id)) {
+            cv.stroke_round(x * s, f.sy(y), w * s, h * s, 8.0 * s, 1.0, if enabled { th.field } else { th.hair });
+            cv.text(label, x * s, f.sy(y), w * s, h * s, 13.0 * s, Face::Regular, if enabled { th.text } else { th.sub }, Align::Center);
+            if enabled && self.focused(Id::B(id)) {
                 ring(cv, th, x * s, f.sy(y), w * s, h * s, 8.0 * s);
             }
         }
-        hits.push(Hit::scaled(s, x, y, w, h, Id::B(id), None));
+        if enabled {
+            hits.push(Hit::scaled(s, x, y, w, h, Id::B(id), None));
+        }
     }
 }

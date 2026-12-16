@@ -8,7 +8,7 @@ use crate::util::lock;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 pub struct App {
     pub paths: Paths,
@@ -18,6 +18,8 @@ pub struct App {
     update: Mutex<UpdateState>,
     /// True while a check or an install runs, so two never overlap.
     update_busy: AtomicBool,
+    /// When the last check ended, with any result (starts the check cooldown).
+    check_done_at: Mutex<Option<Instant>>,
     /// This run is the first one after an update and has not proven itself yet.
     post_update: AtomicBool,
     /// The restart in progress is an update: the old process must watch the new one.
@@ -43,6 +45,7 @@ pub fn init(paths: Paths, exe_path: PathBuf, settings: Settings, memory: ModeMem
         exe_path,
         update: Mutex::new(UpdateState::Idle),
         update_busy: AtomicBool::new(false),
+        check_done_at: Mutex::new(None),
         post_update: AtomicBool::new(false),
         watch_restart: AtomicBool::new(false),
         notified: Mutex::new(None),
@@ -87,6 +90,16 @@ impl App {
 
     pub fn end_update(&self) {
         self.update_busy.store(false, Ordering::Release);
+    }
+
+    /// Start the check cooldown: a check just ended, with any result.
+    pub fn note_check_done(&self) {
+        *lock(&self.check_done_at) = Some(Instant::now());
+    }
+
+    /// True while a new check is refused because the last one ended a moment ago.
+    pub fn check_cooling_down(&self) -> bool {
+        crate::update::cooling_down(*lock(&self.check_done_at), Instant::now())
     }
 
     pub fn post_update(&self) -> bool {

@@ -98,7 +98,7 @@ fn new_ui() -> Box<Ui> {
         scroll: 0.0,
         content_h: 0.0,
         tracking: false,
-        update_tag: u32::MAX,
+        update_tag: (u32::MAX, false),
     })
 }
 
@@ -334,7 +334,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                         repaint(hwnd);
                     }
                     // The update worker changed something the About tab shows.
-                    let tag = app().update_state().tag();
+                    // The cooldown ending also changes the picture (the button comes back).
+                    let tag = (app().update_state().tag(), app().check_cooling_down());
                     if tag != ui.update_tag {
                         ui.update_tag = tag;
                         repaint(hwnd);
