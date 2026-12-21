@@ -41,6 +41,13 @@ pub struct Engine {
     /// `snaps[k]` is the word after typing the first `k` keys of the word
     /// being repaired.
     snaps: Vec<Word>,
+    /// The word a Space just ended, kept as it was (and what it showed) while
+    /// `held` is set. A Backspace that deletes that Space hands it back, so
+    /// the user can carry on with the unfinished word (`this` + Space +
+    /// Backspace + `s` undoes the tone like `thiss` does).
+    prev: Word,
+    prev_shown: String,
+    held: bool,
 }
 
 /// Most typed keys a Backspace repair will search through, and the most keys
@@ -78,6 +85,9 @@ impl Engine {
             prefix: Word::default(),
             trial_text: String::with_capacity(64),
             snaps: Vec::new(),
+            prev: Word::default(),
+            prev_shown: String::with_capacity(64),
+            held: false,
         }
     }
 
@@ -98,6 +108,7 @@ impl Engine {
     pub fn reset(&mut self) {
         self.word.clear();
         self.shown.clear();
+        self.held = false;
     }
 
     /// The text the engine believes is on screen for the current word.
@@ -117,8 +128,17 @@ impl Engine {
 
     /// The user pressed Backspace. Returns `Pass` when the plain key is
     /// enough, or a replacement when removing the letter moves a tone mark.
+    ///
+    /// When the key deletes the Space that has just ended a word, the word
+    /// becomes the current one again: what is on screen before the caret is
+    /// exactly what the engine showed for it.
     pub fn backspace(&mut self) -> Action<'_> {
         if self.word.is_empty() {
+            if self.held {
+                self.held = false;
+                std::mem::swap(&mut self.word, &mut self.prev);
+                std::mem::swap(&mut self.shown, &mut self.prev_shown);
+            }
             return Action::Pass;
         }
         let was_edited = self.word.edited;
@@ -276,11 +296,14 @@ impl Engine {
     }
 
     fn process(&mut self, c: char, vietnamese_keys: bool) -> Action<'_> {
+        // Any key typed after the Space (a second Space included) means the
+        // old word is no longer right before the caret.
+        self.held = false;
         if self.word.letters.len() >= MAX_WORD {
             self.reset();
         }
         if !self.word.feed(c, vietnamese_keys, &self.cfg) {
-            return self.word_break();
+            return self.word_break(c);
         }
 
         self.word.render_into(&mut self.scratch, &self.cfg);
@@ -295,11 +318,23 @@ impl Engine {
     }
 
     /// A character that ends the word: expand a macro, restore the typed keys
-    /// of a non-Vietnamese word, or just start over.
-    fn word_break(&mut self) -> Action<'_> {
+    /// of a non-Vietnamese word, or just start over. `c` is the key that ends
+    /// the word.
+    ///
+    /// A word that a Space ends and that stays as it is on screen is held, so
+    /// a Backspace on that Space can bring it back. It is not held after a
+    /// macro or a restore (the screen no longer matches the word's state), nor
+    /// for Enter, Tab or punctuation.
+    fn word_break(&mut self, c: char) -> Action<'_> {
         let replacement = self.replacement();
         let backspaces = self.shown.chars().count();
+        let hold = c == ' ' && replacement.is_none() && !self.word.is_empty();
+        if hold {
+            std::mem::swap(&mut self.word, &mut self.prev);
+            std::mem::swap(&mut self.shown, &mut self.prev_shown);
+        }
         self.reset();
+        self.held = hold;
         match replacement {
             Some(text) => {
                 self.scratch = text;

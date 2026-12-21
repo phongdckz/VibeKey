@@ -497,3 +497,61 @@ fn backspace_with_a_surviving_mark_restores_the_known_keys() {
         ],
     );
 }
+
+#[test]
+fn backspace_on_the_space_resumes_the_word() {
+    check(
+        &telex(),
+        &[
+            // The reported cases: a valid word ends at Space, Backspace brings
+            // it back, so the next key undoes its tone or mark like `thiss`.
+            ("this \u{8}s", "this"),
+            ("kee \u{8}en", "keen"),
+            ("kee \u{8}e", "kee"),
+            // The word carries on as if the Space had not been typed.
+            ("thi \u{8}s", "thí"),
+            ("tieeng \u{8}s ", "tiếng "),
+            ("tieeng \u{8}s", "tiếng"),
+            ("this \u{8}s ", "this "),
+            ("xin chaof \u{8}f", "xin chaof"),
+            // Backspace again keeps editing the resumed word.
+            ("tieengs \u{8}\u{8}n", "tiếnn"),
+            // Same with a word typed earlier in the line.
+            ("a this \u{8}s", "a this"),
+        ],
+    );
+    check(&vni_cfg(), &[("a1 \u{8}1", "a1"), ("tie6ng1 \u{8}1", "tiêng1")]);
+}
+
+#[test]
+fn backspace_resumes_only_a_word_that_ends_right_before_the_caret() {
+    let mut cfg = telex();
+    cfg.macros_enabled = true;
+    let mut e = Engine::new(cfg);
+    e.set_macros(MacroTable::parse("vn:Việt Nam\n"));
+    // A macro was expanded: the old word is gone, `x` starts a new one.
+    assert_eq!(simulate(&mut e, "vn \u{8}x"), "Việt Namx");
+    let tests: &[(&str, &str)] = &[
+        // An auto-restored word is not brought back as a Vietnamese word.
+        ("tieensk \u{8}s", "tieensks"),
+        // Two Spaces: the word is not next to the caret after one Backspace.
+        ("this  \u{8}s", "thí s"),
+        // Another letter in between: the second Backspace removes the Space itself.
+        ("this x\u{8}\u{8}s", "thís"),
+        // Punctuation and Enter end the word for good (the Space is the only key that hands it back).
+        ("this,\u{8}s", "thís"),
+        ("this\n\u{8}s", "thís"),
+        // Two Backspaces eat the Space and the resumed word's last letter.
+        ("this \u{8}\u{8}s", "ths"),
+    ];
+    check(&telex(), tests);
+}
+
+#[test]
+fn reset_forgets_the_held_word() {
+    let mut e = Engine::new(telex());
+    let mut screen = simulate(&mut e, "this ");
+    e.reset();
+    screen = simulate_on(&mut e, screen, "\u{8}s");
+    assert_eq!(screen, "thís");
+}
