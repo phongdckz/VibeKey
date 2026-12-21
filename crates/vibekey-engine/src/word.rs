@@ -8,6 +8,14 @@ use crate::method::{HookKind, Op, classify};
 use crate::ortho::{Check, check, segment, tone_index};
 use crate::types::{Config, Letter, Mark, Tone};
 
+/// How a stroke key acts on the last letter of a vowelless word.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stroke {
+    None,
+    Add,
+    Undo,
+}
+
 /// Result of trying to apply a transformation key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Outcome {
@@ -77,7 +85,13 @@ impl Word {
             Op::None
         };
         let outcome = if self.foreign {
-            Outcome::NotApplicable
+            // Abbreviations (QĐND, HĐND) are not syllables, so the word is
+            // foreign by now, yet `dd` inside them still means `đ`.
+            if matches!(op, Op::Stroke) && self.abbreviation_stroke() != Stroke::None {
+                self.apply_stroke(cfg)
+            } else {
+                Outcome::NotApplicable
+            }
         } else {
             match op {
                 Op::Tone(t) => self.apply_tone(t, cfg),
@@ -152,6 +166,11 @@ impl Word {
 
     fn acceptable(&self, cfg: &Config) -> bool {
         !cfg.spell_check || self.validity() != Check::Invalid
+    }
+
+    /// True when the word has a vowel letter (a syllable nucleus).
+    pub fn has_vowel(&self) -> bool {
+        self.letters.iter().any(Letter::is_vowel)
     }
 
     /// True when the text on screen differs from the keys typed because of
@@ -259,15 +278,50 @@ impl Word {
         }
     }
 
-    /// `dd` -> đ. Only the first letter can take the bar. Typed right after
-    /// it, the key always applies. Typed later (`dud` -> đu, `duowcjd` ->
-    /// được) it applies only with `free_marking`, and only when the word is
-    /// still a valid syllable (so `dead` stays `dead`). Vietnamese has no
-    /// final `d`, so the key cannot be a plain letter there anyway.
+    /// What a stroke key does to the end of a word that has no vowel yet and
+    /// is longer than one letter (an abbreviation such as `qdnd`). Only a
+    /// `d` right before the key counts, and not one that is the second of two
+    /// plain `d` (that pair was just undone: `qddd` -> `qdd`). English words
+    /// with `dd` (add, odd, middle) always have a vowel before it.
+    fn abbreviation_stroke(&self) -> Stroke {
+        let n = self.letters.len();
+        if n < 2 || self.letters.iter().any(Letter::is_vowel) {
+            return Stroke::None;
+        }
+        let last = self.letters[n - 1];
+        if last.base != 'd' {
+            return Stroke::None;
+        }
+        match last.mark {
+            Mark::None if !(self.letters[n - 2].base == 'd' && self.letters[n - 2].mark == Mark::None) => Stroke::Add,
+            Mark::Stroke => Stroke::Undo,
+            _ => Stroke::None,
+        }
+    }
+
+    /// `dd` -> đ. In a syllable only the first letter can take the bar. Typed
+    /// right after it, the key always applies. Typed later (`dud` -> đu,
+    /// `duowcjd` -> được) it applies only with `free_marking`, and only when
+    /// the word is still a valid syllable (so `dead` stays `dead`). Vietnamese
+    /// has no final `d`, so the key cannot be a plain letter there anyway.
     ///
     /// Undoing is only done right after the letter: a later key after `đ...`
     /// is a plain character, otherwise `ddud` would silently drop the bar.
+    /// The one exception is a vowelless abbreviation, see `abbreviation_stroke`.
     pub fn apply_stroke(&mut self, cfg: &Config) -> Outcome {
+        match self.abbreviation_stroke() {
+            Stroke::Add => {
+                let last = self.letters.len() - 1;
+                self.letters[last].mark = Mark::Stroke;
+                return Outcome::Applied;
+            }
+            Stroke::Undo => {
+                let last = self.letters.len() - 1;
+                self.letters[last].mark = Mark::None;
+                return Outcome::Undone;
+            }
+            Stroke::None => {}
+        }
         let adjacent = self.letters.len() == 1;
         let Some(first) = self.letters.first().copied() else {
             return Outcome::NotApplicable;

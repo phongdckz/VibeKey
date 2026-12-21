@@ -367,6 +367,54 @@ fn macros() {
     assert_eq!(simulate(&mut e, "vnx "), "vnx ");
 }
 
+/// Vowelless abbreviations take `dd` -> `đ` anywhere and keep it when the word
+/// ends (QĐND, HĐND, ĐHQG); words with a vowel before the `dd` are untouched.
+#[test]
+fn stroke_in_abbreviations() {
+    check(
+        &telex(),
+        &[
+            ("QDDND ", "QĐND "),
+            ("qddnd ", "qđnd "),
+            ("Qddnd ", "Qđnd "),
+            ("HDDND ", "HĐND "),
+            ("ddhqg ", "đhqg "),
+            ("ddnd ", "đnd "),
+            ("sddt ", "sđt "),
+            // The third `d` undoes it, like `ddd` -> `dd`; later ones are plain.
+            ("qddd ", "qdd "),
+            ("qdddd ", "qddd "),
+            ("hddnddd ", "hđndd "),
+            // A vowel before the `dd` keeps English words as they are.
+            ("add ", "add "),
+            ("odd ", "odd "),
+            ("middle ", "middle "),
+            ("address ", "address "),
+            ("Eddie ", "Eddie "),
+            ("sudden ", "sudden "),
+            ("dd ", "đ "),
+        ],
+    );
+    check(&vni_cfg(), &[("qd9nd ", "qđnd "), ("QD9ND ", "QĐND "), ("qd99 ", "qd9 ")]);
+    let mut cfg = telex();
+    cfg.spell_check = false;
+    check(&cfg, &[("qddnd ", "qđnd "), ("qddd ", "qdd ")]);
+    // Backspace inside the word and typing on.
+    assert_eq!(run(telex(), "qddn\u{8}nd "), "qđnd ");
+    assert_eq!(run(telex(), "qddnd\u{8}\u{8}\u{8}dd "), "qđ ");
+}
+
+/// A macro keyed with the stroke matches the abbreviation as it shows.
+#[test]
+fn macro_key_with_stroke_matches_abbreviation() {
+    let mut cfg = telex();
+    cfg.macros_enabled = true;
+    let mut e = Engine::new(cfg);
+    e.set_macros(MacroTable::parse("qđnd:quân đội nhân dân\n"));
+    assert_eq!(simulate(&mut e, "qddnd "), "quân đội nhân dân ");
+    assert_eq!(simulate(&mut e, "QDDND "), "QUÂN ĐỘI NHÂN DÂN ");
+}
+
 /// Random key soup: the engine must never panic, and the word it believes is
 /// on screen must always be the tail of the simulated screen.
 #[test]

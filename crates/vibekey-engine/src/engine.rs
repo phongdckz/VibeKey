@@ -359,8 +359,11 @@ impl Engine {
                 return Some(text);
             }
         }
+        // A word with no vowel (QĐND, HĐND) is an abbreviation: the stroke in
+        // it was typed on purpose, so it is not put back.
         let restore = self.cfg.auto_restore
             && !self.word.edited
+            && self.word.has_vowel()
             && self.word.has_marks()
             && (self.word.foreign || self.word.validity() != Check::Valid);
         if !restore {
