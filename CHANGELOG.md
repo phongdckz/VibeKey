@@ -5,6 +5,15 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.9] - Dec 21, 2026
+
+### Fixed
+
+- Space then Backspace then more letters now carries on with the word. Before, `this`, Space, Backspace, `s` gave
+  `thís` and `kee`, Space, Backspace, `en` gave `kêen`; they now give `this` and `keen`, the same as typing the word in
+  one go. Only a Space brings the word back, and only until the next key. VibeKey still does not follow the caret, so a
+  word is forgotten after an arrow key or a mouse click.
+
 ## [0.1.8] - Dec 16, 2026
 
 ### Added
@@ -142,6 +151,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.9]: https://github.com/phongdckz/VibeKey/compare/0.1.8...0.1.9
 [0.1.8]: https://github.com/phongdckz/VibeKey/compare/0.1.7...0.1.8
 [0.1.7]: https://github.com/phongdckz/VibeKey/compare/0.1.6...0.1.7
 [0.1.6]: https://github.com/phongdckz/VibeKey/compare/0.1.5...0.1.6
