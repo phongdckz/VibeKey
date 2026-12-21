@@ -5,6 +5,16 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.10] - Dec 21, 2026
+
+### Fixed
+
+- Abbreviations with a stroke now type correctly. `QDDND` gives `QĐND`, `hddnd` gives `hđnd` and `ddhqg` gives `đhqg`
+  (VNI `9` works the same way). A word with no vowel is taken as an abbreviation: `dd` gives `đ` anywhere in it, the
+  bar stays when the word ends, and a third `d` undoes it. Words with a vowel before the `dd` (`add`, `middle`) are
+  unchanged. A macro whose key has a stroke (`qđnd`) now matches too.
+- Side effect: a vowelless English word with `dd` such as `ddr` or `hdd` now shows `đ`; type `dd` once more to undo it.
+
 ## [0.1.9] - Dec 21, 2026
 
 ### Fixed
@@ -151,6 +161,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.10]: https://github.com/phongdckz/VibeKey/compare/0.1.9...0.1.10
 [0.1.9]: https://github.com/phongdckz/VibeKey/compare/0.1.8...0.1.9
 [0.1.8]: https://github.com/phongdckz/VibeKey/compare/0.1.7...0.1.8
 [0.1.7]: https://github.com/phongdckz/VibeKey/compare/0.1.6...0.1.7
