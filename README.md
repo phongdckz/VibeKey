@@ -28,8 +28,9 @@ Running it a second time only opens the settings window of the running copy.
 | `ow` `uw` `w` | ơ ư ư | `dd` | đ |
 | `ww` | w (the second `w` undoes `ư`) | `aww` | aw |
 | `[` `]` | ơ ư | `Vieetj` | Việt |
+| `[[` `]]` | `[` `]` | `{{` `}}` | `{` `}` |
 
-Typing the same key again undoes the mark (`aaa` gives `aa`). Marks can be typed after the rest of the word (`thuowng` and `tuongw` are both fine, and so are `dud` for `đu` and `duowcjd` for `được`).
+Typing the same key again undoes the mark (`aaa` gives `aa`). For the bracket keys Shift may differ between the two presses, and the second press decides the character (`{[` gives `[`). Marks can be typed after the rest of the word (`thuowng` and `tuongw` are both fine, and so are `dud` for `đu` and `duowcjd` for `được`).
 
 VNI uses the digits 1-5 for tones, 6 for ^, 7 for the horn, 8 for the breve and 9 for đ.
 

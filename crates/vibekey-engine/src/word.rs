@@ -84,23 +84,23 @@ impl Word {
         } else {
             Op::None
         };
-        let outcome = if self.foreign {
+        let outcome = match op {
+            // `[[` -> `[`, also when the `ơ` it made left the word foreign.
+            Op::Insert(l) if self.doubles_bracket(l, cfg) => {
+                self.letters.pop();
+                self.letters.push(Letter::plain(c));
+                Outcome::Reverted
+            }
             // Abbreviations (QĐND, HĐND) are not syllables, so the word is
             // foreign by now, yet `dd` inside them still means `đ`.
-            if matches!(op, Op::Stroke) && self.abbreviation_stroke() != Stroke::None {
-                self.apply_stroke(cfg)
-            } else {
-                Outcome::NotApplicable
-            }
-        } else {
-            match op {
-                Op::Tone(t) => self.apply_tone(t, cfg),
-                Op::Roof(t) => self.apply_roof(t, cfg),
-                Op::Hook(k) => self.apply_hook(k, c, cfg),
-                Op::Stroke => self.apply_stroke(cfg),
-                Op::Insert(l) => self.insert(l, cfg),
-                Op::None => Outcome::NotApplicable,
-            }
+            Op::Stroke if self.foreign && self.abbreviation_stroke() != Stroke::None => self.apply_stroke(cfg),
+            _ if self.foreign => Outcome::NotApplicable,
+            Op::Tone(t) => self.apply_tone(t, cfg),
+            Op::Roof(t) => self.apply_roof(t, cfg),
+            Op::Hook(k) => self.apply_hook(k, c, cfg),
+            Op::Stroke => self.apply_stroke(cfg),
+            Op::Insert(l) => self.insert(l, cfg),
+            Op::None => Outcome::NotApplicable,
         };
         match outcome {
             Outcome::Applied => self.raw.push(c),
@@ -134,9 +134,22 @@ impl Word {
         if self.letters.len() >= MAX_WORD {
             self.clear();
         }
-        if !self.feed(c, true, cfg) {
+        if !self.feed(c, true, cfg) || self.ends_in_bracket() {
             self.clear();
         }
+    }
+
+    /// True right after a doubled bracket key typed the bracket itself. It is
+    /// punctuation, so the word ends with it already on screen.
+    pub fn ends_in_bracket(&self) -> bool {
+        self.letters.last().is_some_and(|l| matches!(l.base, '[' | ']' | '{' | '}'))
+    }
+
+    /// True when the previous key was the same bracket key as the one that
+    /// types `l`, with or without Shift (`{[` doubles like `[[`).
+    fn doubles_bracket(&self, l: Letter, cfg: &Config) -> bool {
+        let previous = self.raw.last().map(|&k| classify(cfg.method, k));
+        matches!(previous, Some(Op::Insert(p)) if p.base == l.base && self.letters.last() == Some(&p))
     }
 
     fn insert(&mut self, l: Letter, cfg: &Config) -> Outcome {

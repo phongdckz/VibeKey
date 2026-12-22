@@ -307,6 +307,15 @@ impl Engine {
         }
 
         self.word.render_into(&mut self.scratch, &self.cfg);
+        if self.word.ends_in_bracket() {
+            let (backspaces, at) = diff(&self.shown, &self.scratch);
+            self.reset();
+            return Action::Replace {
+                backspaces,
+                text: &self.scratch[at..],
+                resend: false,
+            };
+        }
         // The plain key is enough when the word only grew by the key itself.
         let mut buf = [0u8; 4];
         let typed: &str = c.encode_utf8(&mut buf);

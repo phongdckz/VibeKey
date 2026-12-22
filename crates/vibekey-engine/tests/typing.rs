@@ -207,6 +207,34 @@ fn telex_standalone_w() {
 #[test]
 fn telex_brackets() {
     check(&telex(), &[("[", "ơ"), ("]", "ư"), ("t[", "tơ"), ("{", "Ơ")]);
+    // The same bracket twice types the bracket, which ends the word.
+    check(
+        &telex(),
+        &[
+            ("[[", "["),
+            ("]]", "]"),
+            ("{{", "{"),
+            ("}}", "}"),
+            ("[[[", "[ơ"),
+            ("[[[[", "[["),
+            ("t[[", "t["),
+            ("a[[", "a["),
+            ("cos[[ ", "có[ "),
+            ("[[as ", "[á "),
+            ("][[", "ư["),
+            ("[]", "ơư"),
+            // Shift may differ; the second key decides the character.
+            ("{[", "["),
+            ("[{", "{"),
+            ("}]", "]"),
+            ("]}", "}"),
+            ("t{[", "t["),
+            ("{]", "Ơư"),
+            ("ow[", "ơơ"),
+            ("[a\u{8}[", "["),
+            ("[[\u{8}[", "ơ"),
+        ],
+    );
     let simple = Config {
         method: InputMethod::SimpleTelex,
         ..Config::default()
