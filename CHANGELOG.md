@@ -5,6 +5,13 @@ project uses [Semantic Versioning](https://semver.org/). Dates are written as MM
 
 ## [Unreleased]
 
+## [0.1.11] - Dec 22, 2026
+
+### Fixed
+
+- Telex: the brackets `[` `]` `{` `}` can now be typed. Press the key twice: `[` gives `ơ`, `[[` gives `[`. Shift may
+  differ between the two presses and the second one decides the character (`{[` gives `[`). Before, `[[` gave `ơơ`.
+
 ## [0.1.10] - Dec 21, 2026
 
 ### Fixed
@@ -161,6 +168,7 @@ First working version, never tagged. It was developed on the `develop` branch.
 - About tab.
 - Macro (abbreviation) editor with a native list view, checked entries, and live reload of `macros.txt`.
 
+[0.1.11]: https://github.com/phongdckz/VibeKey/compare/0.1.10...0.1.11
 [0.1.10]: https://github.com/phongdckz/VibeKey/compare/0.1.9...0.1.10
 [0.1.9]: https://github.com/phongdckz/VibeKey/compare/0.1.8...0.1.9
 [0.1.8]: https://github.com/phongdckz/VibeKey/compare/0.1.7...0.1.8
